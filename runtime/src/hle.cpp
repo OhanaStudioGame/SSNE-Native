@@ -1019,7 +1019,8 @@ bool g_cheat_forced[3] = {};
 uint32_t g_cheat_saved[3] = {};
 bool g_scaled_forced = false;
 
-bool cheat_mode_allowed() { return mem_read32(kGameMode) == 0; }  // single player
+bool single_player() { return mem_read32(kGameMode) == 0; }
+bool cheat_mode_allowed() { return mem_read32(kGameMode) <= 1; }  // single player and co-op, as the game's own setters
 
 // Sets the cheats in effect (lift = false) or gives the game back its own values (lift = true). Game thread.
 void cheats_frame(bool lift) {
@@ -1068,17 +1069,23 @@ void cheats_frame(bool lift) {
     uint32_t player = 0;
     for (int p = 0; p < 4 && !player; p++)
         if (g_port_player[p] && now_ms() - g_port_player_ms[p] <= 1000) player = g_port_player[p];
-    if ((speed != 1.0f || jump != 1.0f || g_scaled_forced) && player) {
+    std::vector<uint32_t> everyone;
+    for (int p = 0; p < 4; p++)
+        if (g_port_player[p] && now_ms() - g_port_player_ms[p] <= 1000) everyone.push_back(g_port_player[p]);
+    if (speed != 1.0f || jump != 1.0f || g_scaled_forced) {
         for (auto& st : g_scaled_settings) {
-            uint32_t n = mem_read32(player + st.offset);
-            if (n < 0x80000000u || n >= 0x817FFFD0u) continue;
-            float cur = u2f(mem_read32(n + 0x24));
-            if (cur != st.stock && cur != st.written) {  // another version's value
-                if (!(cur > 0.01f && cur < 10000.0f)) continue;
-                st.stock = cur;
+            const float was = st.written;  // the players may share the entry or have one each
+            for (uint32_t who : everyone) {
+                uint32_t n = mem_read32(who + st.offset);
+                if (n < 0x80000000u || n >= 0x817FFFD0u) continue;
+                float cur = u2f(mem_read32(n + 0x24));
+                if (cur != st.stock && cur != was && cur != st.written) {  // another version's value
+                    if (who != player || !(cur > 0.01f && cur < 10000.0f)) continue;
+                    st.stock = cur;
+                }
+                st.written = st.stock * (st.jump ? jump : speed);
+                put_f(n + 0x24, st.written);
             }
-            st.written = st.stock * (st.jump ? jump : speed);
-            put_f(n + 0x24, st.written);
         }
         g_scaled_forced = speed != 1.0f || jump != 1.0f;
     }
@@ -1089,14 +1096,16 @@ void cheats_frame(bool lift) {
         if (ours) for (int f = 0; f < 3; f++) put_f(it->first + kDamageFields[f], it->second.stock[f]);
         it = ours && damage != 1.0f ? std::next(it) : g_damage_modes.erase(it);
     }
-    if (damage != 1.0f && player) {
-        for (uint32_t id = 0; id < 12; id++) {
-            uint32_t w = mem_read32(player + 0x4BC + 0x18 * id);
+    if (damage != 1.0f) {
+        std::set<uint32_t> scaled;  // never twice, should players share one
+        for (uint32_t who : everyone) for (uint32_t id = 0; id < 12; id++) {
+            uint32_t w = mem_read32(who + 0x4BC + 0x18 * id);
             if (w < 0x80000000u || w >= 0x817FFE00u) continue;
             uint32_t modes = mem_read32(w + 0x1D0), count = mem_read32(w + 0x1BC);
             if (modes < 0x80000000u || modes >= 0x817FFE00u || count < 1 || count > 3) continue;
             for (uint32_t m = 0; m < count; m++) {
                 uint32_t a = modes + 60 * m;
+                if (!scaled.insert(a).second) continue;
                 DamageMode& dm = g_damage_modes[a];  // new (the game's values) or put back above
                 for (int f = 0; f < 3; f++) {
                     dm.stock[f] = u2f(mem_read32(a + kDamageFields[f]));
@@ -1107,7 +1116,7 @@ void cheats_frame(bool lift) {
         }
     }
     // flying
-    bool fly = allowed && (bits & 16) && player;
+    bool fly = allowed && single_player() && (bits & 16) && player;
     if (g_fly_player && (!fly || g_fly_player != player)) {
         uint32_t fp = g_fly_player;
         uint32_t allow = mem_read32(fp + 0x358);
@@ -1333,7 +1342,7 @@ void set_cheats(const Cheats& c) {
 }
 bool cheats_available() { return g_cheats_ok.load(); }
 bool photo_possible() {
-    return g_cheats_ok.load() && g_frame_time_addr && mouse_aim_active() && !in_vehicle() && cheat_mode_allowed();
+    return g_cheats_ok.load() && g_frame_time_addr && mouse_aim_active() && !in_vehicle() && single_player();
 }
 void set_photo(bool on) { g_photo_rise = 0; g_photo = on; }
 bool photo_active() { return g_photo.load(); }

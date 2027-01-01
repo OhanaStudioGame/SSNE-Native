@@ -19,7 +19,7 @@ import java.nio.charset.StandardCharsets;
 final class Cheats {
     private static final String[] NAMES = {"Vie infinie", "Munitions infinies", "Toutes les armes", "Tout débloquer",
         "Choisir n'importe quel niveau", "Hauteur de saut", "Dégâts des armes", "Vitesse de Sam", "Vol libre"};
-    private static final String[] NOTES = {null, null, null, "Niveaux cachés et galerie", "Dans le menu Solo du jeu", null, null, null, "SAUT pour monter, TIR pour descendre"};
+    private static final String[] NOTES = {null, null, null, "Niveaux cachés et galerie", "Dans le menu Solo du jeu", null, null, null, "Solo seulement. SAUT pour monter, TIR pour descendre"};
     private static final String[] SWITCH = {"Non", "Oui"}, JUMPS = {"Normale", "x1,5", "x2", "x3"}, FORCES = {"Normaux", "x2", "x5", "x10"}, SPEEDS = {"Normale", "x1,25", "x1,5", "x2"};
     private static final int JUMP = 5, FORCE = 6, SPEED = 7, FLY = 8;
     private static final float[] BOOSTS = {1, 1.5f, 2, 3}, BLOWS = {1, 2, 5, 10}, RUNS = {1, 1.25f, 1.5f, 2};
@@ -110,7 +110,7 @@ final class Cheats {
         refresh.run();
         ScrollView scroll = new ScrollView(activity);
         scroll.addView(list);
-        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Triches").setView(scroll)
+        AlertDialog dialog = new AlertDialog.Builder(activity).setTitle("Triches (solo et coopération)").setView(scroll)
             .setPositiveButton("Fermer", null).setNeutralButton("Tout désactiver", null).show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(view -> {
             java.util.Arrays.fill(values, 0);
