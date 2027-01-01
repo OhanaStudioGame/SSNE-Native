@@ -1,0 +1,252 @@
+package fr.ohana.sam;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.ContentValues;
+import android.content.Context;
+import android.content.Intent;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.Environment;
+import android.provider.MediaStore;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.Space;
+import android.widget.TextView;
+import android.widget.Toast;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+
+public final class LauncherActivity extends Activity {
+    static { System.loadLibrary("main"); }
+
+    private static final int PICK_DISC = 1, PICK_CODE = 2;
+    private static final String[] SCALES = {"Automatique", "Économe (x1)", "Nette (x2)", "Très nette (x3)", "Maximum (x4)"};
+    private static String busy = "", problem = "";
+    private static LauncherActivity current;
+
+    private Look look;
+
+    @Override protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        look = new Look(this);
+        look.edges();
+    }
+    @Override protected void onResume() {
+        super.onResume();
+        current = this;
+        build();
+    }
+    @Override protected void onDestroy() {
+        if (current == this) current = null;
+        super.onDestroy();
+    }
+    @Override public void onConfigurationChanged(Configuration configuration) {
+        super.onConfigurationChanged(configuration);
+        build();
+    }
+
+    private static void update() {
+        LauncherActivity activity = current;
+        if (activity != null) activity.runOnUiThread(() -> { if (!activity.isDestroyed()) activity.build(); });
+    }
+
+    private void build() {
+        boolean wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Look.DEEP);
+        ImageView scene = new ImageView(this);
+        scene.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        scene.setImageResource(look.drawable("launcher_scene"));
+        scene.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        root.addView(scene, new FrameLayout.LayoutParams(-1, -1));
+
+        LinearLayout title = new LinearLayout(this);
+        title.setOrientation(LinearLayout.VERTICAL);
+        TextView name = look.label("Ohana Sam", 40, Color.WHITE, true);
+        name.setShadowLayer(look.dp(6), 0, look.dp(2), Color.argb(160, 40, 10, 0));
+        title.addView(name);
+        TextView below = look.label("Next Encounter sur ton téléphone", 16, Look.PALE, true);
+        below.setShadowLayer(look.dp(4), 0, look.dp(1), Color.argb(200, 40, 10, 0));
+        title.addView(below);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        fill(panel);
+
+        LinearLayout page = new LinearLayout(this);
+        page.setPadding(look.dp(20), look.dp(16), look.dp(20), look.dp(16));
+        if (wide) {
+            page.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams left = new LinearLayout.LayoutParams(0, -2, 1);
+            left.gravity = Gravity.TOP;
+            left.setMarginEnd(look.dp(24));
+            page.addView(title, left);
+            page.addView(panel, new LinearLayout.LayoutParams(0, -2, 1.2f));
+        } else {
+            page.setOrientation(LinearLayout.VERTICAL);
+            page.addView(title, look.row(12));
+            page.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
+            page.addView(panel, look.row(16));
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.addView(page);
+        scroll.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(insets.getSystemWindowInsetLeft(), insets.getSystemWindowInsetTop(),
+                insets.getSystemWindowInsetRight(), insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+            | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+        root.setKeepScreenOn(!busy.isEmpty());
+        setContentView(root);
+    }
+
+    private void fill(LinearLayout panel) {
+        boolean disc = Disc.installed(this), code = Disc.codeReady(this), free = busy.isEmpty();
+        panel.addView(step("1. Le fichier du jeu", code ? "Prêt" : "Choisis serious.jeu", code, view -> { if (free) pick(PICK_CODE); }), look.row(0));
+        panel.addView(step("2. Ton disque (ISO)", disc ? "Prêt" : "Choisis ton fichier .iso européen", disc, view -> { if (free) pick(PICK_DISC); }), look.row(8));
+        if (!busy.isEmpty() || !problem.isEmpty()) {
+            TextView message = look.label(busy.isEmpty() ? problem : busy, 15, Color.WHITE, true);
+            message.setPadding(look.dp(14), look.dp(10), look.dp(14), look.dp(10));
+            message.setBackground(look.card(busy.isEmpty() ? Look.CORAL : Look.CARD, 16));
+            panel.addView(message, look.row(8));
+        }
+        TextView play = look.button("JOUER", 24, Look.DEEP, Look.SUN, view -> startActivity(new Intent(this, GameActivity.class)));
+        play.setMinHeight(look.dp(64));
+        play.setEnabled(disc && code && free);
+        play.setAlpha(play.isEnabled() ? 1 : .45f);
+        panel.addView(play, look.row(10));
+        panel.addView(line(option("Image", "scale", 0, SCALES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
+        panel.addView(line(option("Vibrations", "vibration", 2, Vibration.LEVELS),
+            look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
+        panel.addView(look.button("Journal (si ça plante)", 14, Look.PALE, Look.CARD, view -> showJournal()), look.row(8));
+    }
+
+    private LinearLayout line(View left, View right) {
+        LinearLayout line = new LinearLayout(this);
+        line.addView(left, look.share(1, 0));
+        line.addView(right, look.share(1, 8));
+        return line;
+    }
+
+    private View step(String name, String state, boolean done, View.OnClickListener tap) {
+        LinearLayout view = new LinearLayout(this);
+        view.setOrientation(LinearLayout.VERTICAL);
+        view.setPadding(look.dp(16), look.dp(9), look.dp(16), look.dp(9));
+        view.setBackground(look.card(Look.CARD, 18));
+        view.addView(look.label(name, 16, Color.WHITE, true));
+        view.addView(look.label(done ? "\u2713 " + state : state, 14, done ? Look.MINT : Look.SUN, true));
+        view.setOnClickListener(tap);
+        Look.role(view);
+        return view;
+    }
+
+    private View option(String name, String key, int fallback, String[] values) {
+        TextView[] button = new TextView[1];
+        button[0] = look.button("", 15, Color.WHITE, Look.CARD, view -> {
+            int next = (TouchLayout.number(this, key, fallback, 0, values.length - 1) + 1) % values.length;
+            try { MobileSettings.put(this, key, "" + next); }
+            catch (IOException error) { android.util.Log.e("OhanaSam", "Setting not saved", error); }
+            button[0].setText(name + "\n" + values[TouchLayout.number(this, key, fallback, 0, values.length - 1)]);
+        });
+        button[0].setText(name + "\n" + values[TouchLayout.number(this, key, fallback, 0, values.length - 1)]);
+        return button[0];
+    }
+
+    private void pick(int request) {
+        problem = "";
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), request);
+    }
+
+    @Override protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (result != RESULT_OK || data == null || data.getData() == null || !busy.isEmpty()) return;
+        Uri uri = data.getData();
+        Context context = getApplicationContext();
+        busy = "Copie en cours\u2026";
+        new Thread(() -> {
+            int[] shown = {-1};
+            Disc.changed = () -> {
+                if (Disc.percent == shown[0]) return;
+                shown[0] = Disc.percent;
+                busy = "Copie du disque : " + shown[0] + " %";
+                update();
+            };
+            String answer;
+            try { answer = request == PICK_DISC ? Disc.install(context, uri) : Disc.installCode(context, uri); }
+            catch (Throwable error) { answer = "La copie a échoué : " + error; }
+            Disc.changed = null;
+            busy = "";
+            problem = answer;
+            update();
+        }, "import").start();
+        build();
+    }
+
+    private String journal() {
+        File folder = getFilesDir();
+        StringBuilder text = new StringBuilder("Ohana Sam, " + Build.MODEL + ", Android " + Build.VERSION.RELEASE + ", " + Disc.nativeAbi() + "\n");
+        text.append("\n=== DERNIER LANCEMENT ===\n").append(Disc.tail(new File(folder, "journal.txt"), 300000));
+        text.append("\n=== LANCEMENT D'AVANT ===\n").append(Disc.tail(new File(folder, "journal.txt.old"), 100000));
+        text.append("\n=== ANDROID ===\n");
+        try {
+            Process process = new ProcessBuilder("logcat", "-d", "-t", "400").redirectErrorStream(true).start();
+            try (InputStream input = process.getInputStream()) {
+                byte[] buffer = new byte[16384];
+                for (int got; (got = input.read(buffer)) > 0; ) text.append(new String(buffer, 0, got, StandardCharsets.UTF_8));
+            }
+        } catch (IOException error) { text.append(error); }
+        return text.toString();
+    }
+
+    private void showJournal() {
+        new Thread(() -> {
+            String text = journal();
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                new AlertDialog.Builder(this).setTitle("Journal")
+                    .setMessage(text.length() > 4000 ? text.substring(0, 4000) + "\n\u2026" : text)
+                    .setPositiveButton("Enregistrer", (dialog, which) -> saveJournal(text))
+                    .setNeutralButton("Copier la fin", (dialog, which) -> getSystemService(ClipboardManager.class)
+                        .setPrimaryClip(ClipData.newPlainText("journal", text.substring(Math.max(0, text.length() - 60000)))))
+                    .setNegativeButton("Fermer", null).show();
+            });
+        }).start();
+    }
+
+    private void saveJournal(String text) {
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, "ohana-sam-journal.txt");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+        String told = "Journal enregistré dans Téléchargements";
+        try {
+            Uri uri = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+            if (uri == null) throw new IOException("insert");
+            try (OutputStream output = getContentResolver().openOutputStream(uri)) {
+                if (output == null) throw new IOException("open");
+                output.write(text.getBytes(StandardCharsets.UTF_8));
+            }
+        } catch (IOException | RuntimeException error) {
+            android.util.Log.e("OhanaSam", "Journal not saved", error);
+            told = "Je n'arrive pas à enregistrer le journal";
+        }
+        Toast.makeText(this, told, Toast.LENGTH_LONG).show();
+    }
+}

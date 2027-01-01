@@ -14,10 +14,17 @@ struct SSNEFuncEntry {
 };
 
 // Provided by generated func_table.cpp (or port/src/no_game_code.cpp).
+#ifdef SSNE_GAME_LIBRARY  // the game code is a library loaded at startup (android/src/game_library.cpp)
+extern const SSNEFuncEntry* g_ssne_funcs;
+extern size_t g_ssne_func_count;
+extern uint32_t g_ssne_entry;
+extern bool g_ssne_has_game_code;
+#else
 extern const SSNEFuncEntry g_ssne_funcs[];
 extern const size_t g_ssne_func_count;
 extern const uint32_t g_ssne_entry;
 extern const bool g_ssne_has_game_code;
+#endif
 
 // Returns a stable slot for `addr`; non-null contents replace the recompiled function.
 PPCFunc* ssne_hook_slot(uint32_t addr);

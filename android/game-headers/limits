@@ -1,0 +1,8 @@
+#pragma once
+namespace std {
+template <class T> struct numeric_limits;
+template <> struct numeric_limits<int> {
+    static constexpr int min() { return -__INT_MAX__ - 1; }
+    static constexpr int max() { return __INT_MAX__; }
+};
+}

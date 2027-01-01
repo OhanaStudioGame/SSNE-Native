@@ -1,0 +1,8 @@
+#pragma once
+namespace std {
+enum memory_order { memory_order_relaxed = __ATOMIC_RELAXED };
+template <class T> struct atomic {
+    T value;
+    T load(memory_order) const { return __atomic_load_n(&value, __ATOMIC_RELAXED); }
+};
+}

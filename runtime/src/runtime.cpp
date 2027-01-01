@@ -33,6 +33,11 @@ const SSNEFuncEntry* ssne_find_func(uint32_t addr) {
 
 void ssne_call(PPCContext& ctx, uint32_t addr) {
     if (addr < 0x01800000u) addr |= 0x80000000u; // physical -> cached virtual
+    // Known functions are remembered: they check for a replacement themselves (SSNE_HOOK), so a later hook still works.
+    static std::atomic<PPCFunc> known[0x80000];
+    const uint32_t slot = (addr - 0x80000000u) >> 2;
+    if (slot < 0x80000 && !(addr & 3))
+        if (PPCFunc f = known[slot].load(std::memory_order_relaxed)) { f(ctx); return; }
     PPCFunc hook = nullptr;
     {
         std::lock_guard<std::mutex> lk(g_hook_mutex);
@@ -40,7 +45,11 @@ void ssne_call(PPCContext& ctx, uint32_t addr) {
         if (h != g_hooks.end()) hook = h->second;
     }
     if (hook) { hook(ctx); return; }
-    if (auto* f = ssne_find_func(addr)) { f->func(ctx); return; }
+    if (auto* f = ssne_find_func(addr)) {
+        if (slot < 0x80000 && !(addr & 3)) known[slot].store(f->func, std::memory_order_relaxed);
+        f->func(ctx);
+        return;
+    }
     char msg[160];
     snprintf(msg, sizeof(msg), "Jump to %08X, which is not a known function start (LR=%08X).\n"
              "Add it with --map or improve function discovery.", addr, ctx.lr);

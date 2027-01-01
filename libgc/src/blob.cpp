@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <vector>
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 #include "gc/bytes.h"
 #include "gc/decompress.h"
@@ -46,7 +50,13 @@ public:
 #endif
         f_ = _wfopen(p.c_str(), L"rb");
 #else
-        f_ = fopen(path.c_str(), "rb");
+        if (path.compare(0, 3, "fd:") == 0) {  // an open file handed over by another program (Android's file picker)
+            int copy = dup(atoi(path.c_str() + 3));
+            f_ = copy < 0 ? nullptr : fdopen(copy, "rb");
+            if (!f_ && copy >= 0) close(copy);
+        } else {
+            f_ = fopen(path.c_str(), "rb");
+        }
 #endif
         if (!f_) return false;
 #ifdef _WIN32

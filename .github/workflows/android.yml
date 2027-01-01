@@ -1,0 +1,44 @@
+name: Android
+on:
+  workflow_dispatch:
+  push:
+    branches: [ohana]
+permissions:
+  contents: read
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      NDK_VERSION: 29.0.14206865
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+      - run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" "ndk;$NDK_VERSION" > /dev/null'
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build ccache
+      - uses: actions/cache@v5
+        with:
+          path: ~/.cache/ccache
+          key: ccache-${{ github.run_id }}
+          restore-keys: ccache-
+      - run: ANDROID_NDK="$ANDROID_HOME/ndk/$NDK_VERSION" android/build-apk.sh
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+          CCACHE_MAXSIZE: 2G
+        shell: bash
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ohana-sam-${{ github.run_number }}
+          path: android/build/ohana-sam.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: symbols-${{ github.run_number }}
+          path: android/build/symbols
+          retention-days: 14

@@ -26,18 +26,42 @@
 namespace ssne::gl {
 #define SSNE_GL_DEFINE(ret, name, args) PFN_##name name = nullptr;
 SSNE_GL_FUNCS(SSNE_GL_DEFINE)
+SSNE_GL_DEPTH_FUNCS(SSNE_GL_DEFINE)
 SSNE_GL_OPTIONAL_FUNCS(SSNE_GL_DEFINE)
 #undef SSNE_GL_DEFINE
+
+std::string g_es_extensions;
+bool has_extension(const char* name) { return g_es_extensions.find(std::string(" ") + name + " ") != std::string::npos; }
 
 bool load(void* (*getproc)(const char*), const char** missing) {
 #define SSNE_GL_LOAD(ret, name, args)                                         \
     name = reinterpret_cast<PFN_##name>(getproc("gl" #name));                  \
     if (!name) { if (missing) *missing = "gl" #name; return false; }
     SSNE_GL_FUNCS(SSNE_GL_LOAD)
+    SSNE_GL_DEPTH_FUNCS(SSNE_GL_LOAD)
 #undef SSNE_GL_LOAD
 #define SSNE_GL_LOAD_OPT(ret, name, args) name = reinterpret_cast<PFN_##name>(getproc("gl" #name));
     SSNE_GL_OPTIONAL_FUNCS(SSNE_GL_LOAD_OPT)
 #undef SSNE_GL_LOAD_OPT
+#ifdef SSNE_GLES
+    // eglGetProcAddress may return a stub for functions the driver lacks: the optional ones are kept by extension.
+    std::string ext = " ";
+    GLint n = 0;
+    GetIntegerv(NUM_EXTENSIONS, &n);
+    for (GLint i = 0; i < n && GetStringi; i++) {
+        const char* e = reinterpret_cast<const char*>(GetStringi(EXTENSIONS, GLuint(i)));
+        if (e) ext += std::string(e) + " ";
+    }
+    g_es_extensions = ext;
+    if (!has_extension("GL_EXT_texture_filter_anisotropic")) SamplerParameterf = nullptr;
+    TexImage2DMultisample = reinterpret_cast<PFN_TexImage2DMultisample>(getproc("glTexStorage2DMultisample"));
+    const bool timer = has_extension("GL_EXT_disjoint_timer_query");
+    GetQueryObjectiv = timer ? reinterpret_cast<PFN_GetQueryObjectiv>(getproc("glGetQueryObjectivEXT")) : nullptr;
+    GetQueryObjectui64v = timer ? reinterpret_cast<PFN_GetQueryObjectui64v>(getproc("glGetQueryObjectui64vEXT")) : nullptr;
+    QueryCounter = timer ? reinterpret_cast<PFN_QueryCounter>(getproc("glQueryCounterEXT")) : nullptr;
+    MaxShaderCompilerThreadsARB = nullptr;
+    if (!has_extension("GL_KHR_parallel_shader_compile")) MaxShaderCompilerThreadsKHR = nullptr;
+#endif
     return true;
 }
 } // namespace ssne::gl
@@ -109,6 +133,35 @@ GLuint g_white = 0;
 std::unordered_map<uint32_t, GLuint> g_samplers;  // by (min filter, mag filter, wrap s, wrap t)
 GLuint g_tmp_fbo = 0;
 
+// ------------------------------------------------------------------ OpenGL ES
+// What OpenGL ES 3.2 has only as extensions, and how the renderer manages without each one.
+bool g_es_clip = true;    // clip distances (without: the clip volume's own near and far planes)
+bool g_es_dual = true;    // dual-source blending (without: the blend factor is the written alpha)
+bool g_es_clamp = true;   // depth clamp (without: vertices on a plane are moved just inside it)
+
+// The shaders are written for GLSL 3.30; OpenGL ES gets the same text with its own header.
+std::string shader_source(GLenum type, const std::string& src) {
+    if (!kES) return src;
+    static const std::string head = "#version 330 core\n";
+    std::string out = "#version 320 es\n", body = src.compare(0, head.size(), head) == 0 ? src.substr(head.size()) : src;
+    auto swap_all = [&body](const std::string& a, const std::string& b) {
+        for (size_t p = 0; (p = body.find(a, p)) != std::string::npos; p += b.size()) body.replace(p, a.size(), b);
+    };
+    const bool clips = type == VERTEX_SHADER && body.find("gl_ClipDistance") != std::string::npos;
+    if (clips && g_es_clip) out += "#extension GL_EXT_clip_cull_distance : require\n";
+    if (type == FRAGMENT_SHADER && body.find("index=1") != std::string::npos)
+        out += "#extension GL_EXT_blend_func_extended : require\n";
+    out += "precision highp float;\nprecision highp int;\nprecision highp sampler2D;\n";
+    if (clips && g_es_clip) out += "out highp float gl_ClipDistance[3];\n";
+    if (clips && !g_es_clip) { out += "float clip_unused[3];\n"; swap_all("gl_ClipDistance", "clip_unused"); }
+    if (clips && !g_es_clamp) {
+        size_t end = body.rfind('}');
+        body.insert(end, "  if (abs(abs(gl_Position.z) - abs(gl_Position.w)) < abs(gl_Position.w) * 2e-5)\n"
+                         "    gl_Position.z = sign(gl_Position.z) * abs(gl_Position.w) * (1.0 - 2e-7);\n");
+    }
+    return out + body;
+}
+
 // ------------------------------------------------------------------ GL state cache
 // Consecutive batches mostly share blend/depth/cull/texture state; skipping redundant GL calls saves driver CPU
 // time (noticeable on slower CPUs and some drivers). Only the render thread's own draws go through the cache;
@@ -135,6 +188,8 @@ int cap_index(GLenum cap) {
     }
 }
 void sc_cap(GLenum cap, bool on) {
+    if (kES && ((cap == COLOR_LOGIC_OP) || (cap == DEPTH_CLAMP && !g_es_clamp) ||
+                (cap >= CLIP_DISTANCE0 && cap <= CLIP_DISTANCE0 + 2 && !g_es_clip))) return;
     int i = cap_index(cap);
     if (i >= 0 && g_sc.caps[i] == int8_t(on)) return;
     if (on) Enable(cap); else Disable(cap);
@@ -249,7 +304,8 @@ double prof_ms(const ProfEvent& e) {
 // ------------------------------------------------------------------ helpers
 GLuint compile(GLenum type, const std::string& src, std::string& log) {
     GLuint s = CreateShader(type);
-    const char* p = src.c_str();
+    const std::string text = shader_source(type, src);
+    const char* p = text.c_str();
     ShaderSource(s, 1, &p, nullptr);
     CompileShader(s);
     GLint ok = 0;
@@ -812,8 +868,11 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
          "uniform vec4 u_fog;   // a, c, b magnitude, b shift\nuniform ivec4 u_fogcolor;\n"
          "uniform ivec4 u_indmtx[6];  // per matrix: (ma, mc, me, shift), (mb, md, mf, 0)\n"
          "uniform vec2 u_texsz[8];    // texture size per map (game texels)\nuniform vec2 u_su[8];  // SU scale per texcoord\n"
-         "layout(location=0, index=0) out vec4 o_col;\nlayout(location=0, index=1) out vec4 o_src1;\n"
-         "void main() {\n"
+         "";
+    const bool dual = !kES || (c.const_alpha_en && g_es_dual);  // else the written alpha is the blend alpha
+    s += dual ? "layout(location=0, index=0) out vec4 o_col;\nlayout(location=0, index=1) out vec4 o_src1;\n"
+              : "layout(location=0) out vec4 o_col;\n";
+    s += "void main() {\n"
          "  ivec4 R[4];\n  R[0] = u_reg[0]; R[1] = u_reg[1]; R[2] = u_reg[2]; R[3] = u_reg[3];\n"
          "  ivec4 ras0 = ivec4(floor(v_col0 + 0.5)), ras1 = ivec4(floor(v_col1 + 0.5));\n"
          "  float zsnap = gl_FragCoord.z;\n";
@@ -989,7 +1048,7 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
         s += "    int ifog = int(floor(f * 256.0 + 0.5));\n    o.rgb = (o.rgb * (256 - ifog) + u_fogcolor.rgb * ifog) >> 8; }\n";
     }
     s += c.const_alpha_en ? "  o_col = vec4(vec3(o.rgb) / 255.0, u_calpha);\n" : "  o_col = vec4(o) / 255.0;\n";
-    s += "  o_src1 = vec4(float(o.a) / 255.0);\n}\n";
+    s += dual ? "  o_src1 = vec4(float(o.a) / 255.0);\n}\n" : "}\n";
     return s;
 }
 
@@ -1310,8 +1369,9 @@ void finalize_program(Program& p) {
 // Compile + link without waiting for the result (checked when COMPLETION_STATUS says it's done).
 GLuint start_link(const std::string& vs, const std::string& fs) {
     GLuint v = CreateShader(VERTEX_SHADER), f = CreateShader(FRAGMENT_SHADER);
-    const char* sv = vs.c_str();
-    const char* sf = fs.c_str();
+    const std::string tv = shader_source(VERTEX_SHADER, vs), tf = shader_source(FRAGMENT_SHADER, fs);
+    const char* sv = tv.c_str();
+    const char* sf = tf.c_str();
     ShaderSource(v, 1, &sv, nullptr);
     ShaderSource(f, 1, &sf, nullptr);
     CompileShader(v);
@@ -1532,14 +1592,14 @@ const char* kFxaaFS =
     "}\n";
 
 // ------------------------------------------------------------------ state mapping
-GLenum blend_factor(uint32_t f, bool src, bool dst_alpha) {
+GLenum blend_factor(uint32_t f, bool src, bool dst_alpha, bool dual) {
     switch (f) {
     case 0: return ZERO;
     case 1: return ONE;
     case 2: return src ? DST_COLOR : SRC_COLOR;
     case 3: return src ? ONE_MINUS_DST_COLOR : ONE_MINUS_SRC_COLOR;
-    case 4: return SRC1_ALPHA;
-    case 5: return ONE_MINUS_SRC1_ALPHA;
+    case 4: return dual ? SRC1_ALPHA : SRC_ALPHA;
+    case 5: return dual ? ONE_MINUS_SRC1_ALPHA : ONE_MINUS_SRC_ALPHA;
     case 6: return dst_alpha ? DST_ALPHA : ONE;
     default: return dst_alpha ? ONE_MINUS_DST_ALPHA : ZERO;
     }
@@ -1547,6 +1607,27 @@ GLenum blend_factor(uint32_t f, bool src, bool dst_alpha) {
 
 const GLenum kLogic[16] = {CLEAR, AND, AND_REVERSE, COPY, AND_INVERTED, NOOP, XOR, OR,
                            NOR, EQUIV, INVERT, OR_REVERSE, COPY_INVERTED, OR_INVERTED, NAND, SET};
+
+// OpenGL ES has no logic operations: the ones blending can express, the others draw as a plain copy.
+void es_logic(uint32_t op) {
+    if (op == 3) return;
+    sc_cap(BLEND, true);
+    sc_blend_eq(FUNC_ADD, FUNC_ADD);
+    switch (op) {
+    case 0: sc_blend_func(ZERO, ZERO, ZERO, ZERO); break;
+    case 1: sc_blend_func(DST_COLOR, ZERO, DST_ALPHA, ZERO); break;
+    case 5: sc_blend_func(ZERO, ONE, ZERO, ONE); break;
+    case 6: sc_blend_func(ONE_MINUS_DST_COLOR, ONE_MINUS_SRC_COLOR, ONE_MINUS_DST_ALPHA, ONE_MINUS_SRC_ALPHA); break;
+    case 7: sc_blend_func(ONE, ONE_MINUS_SRC_COLOR, ONE, ONE_MINUS_SRC_ALPHA); break;
+    default: {
+        sc_cap(BLEND, false);
+        static uint32_t told = 0;
+        if (!(told & (1u << op))) log_message("[gpu] logic operation " + std::to_string(op) + " drawn as a copy");
+        told |= 1u << op;
+        break;
+    }
+    }
+}
 
 void apply_state(const GpuState& st) {
     const DrawCfg& c = st.cfg;
@@ -1563,14 +1644,16 @@ void apply_state(const GpuState& st) {
             else sc_blend_func(ONE, ONE, ONE, ONE);
         } else {
             uint32_t sf = (bm >> 8) & 7, df = (bm >> 5) & 7;
-            GLenum s = blend_factor(sf, true, c.dst_has_alpha), d = blend_factor(df, false, c.dst_has_alpha);
+            const bool dual = !kES || (c.const_alpha_en && g_es_dual);
+            GLenum s = blend_factor(sf, true, c.dst_has_alpha, dual), d = blend_factor(df, false, c.dst_has_alpha, dual);
             sc_blend_eq(FUNC_ADD, FUNC_ADD);
             if (c.const_alpha_en) sc_blend_func(s, d, ONE, ZERO);
             else sc_blend_func(s, d, s, d);
         }
     } else {
         sc_cap(BLEND, false);
-        if (bm & 2) { sc_cap(COLOR_LOGIC_OP, true); sc_logic(kLogic[(bm >> 12) & 15]); }
+        if (kES && (bm & 2)) es_logic((bm >> 12) & 15);
+        else if (bm & 2) { sc_cap(COLOR_LOGIC_OP, true); sc_logic(kLogic[(bm >> 12) & 15]); }
         else sc_cap(COLOR_LOGIC_OP, false);
     }
     bool cu = bm & (1 << 3), au = (bm & (1 << 4)) && c.dst_has_alpha;
@@ -2082,9 +2165,10 @@ void execute(GpuFrame& f) {
     // Leave a neutral state for whoever draws next (the port's UI).
     for (int m = 0; m < 8; m++) BindSampler(GLuint(m), 0);
     ActiveTexture(TEXTURE0);
-    Disable(DEPTH_CLAMP);
-    Disable(CLIP_DISTANCE0); Disable(CLIP_DISTANCE1); Disable(GLenum(CLIP_DISTANCE0 + 2));
-    Disable(COLOR_LOGIC_OP); Disable(SCISSOR_TEST); Disable(DEPTH_TEST); Disable(CULL_FACE); Disable(BLEND);
+    if (!kES || g_es_clamp) Disable(DEPTH_CLAMP);
+    if (!kES || g_es_clip) { Disable(CLIP_DISTANCE0); Disable(CLIP_DISTANCE1); Disable(GLenum(CLIP_DISTANCE0 + 2)); }
+    if (!kES) Disable(COLOR_LOGIC_OP);
+    Disable(SCISSOR_TEST); Disable(DEPTH_TEST); Disable(CULL_FACE); Disable(BLEND);
     ColorMask(1, 1, 1, 1);
     DepthMask(1);
     BindVertexArray(0);
@@ -2125,6 +2209,13 @@ bool gx_gpu_active() { return g_gpu_mode; }
 bool gpu_renderer_init(void* (*getproc)(const char*), int scale, std::string& err) {
     const char* missing = nullptr;
     if (!gl::load(getproc, &missing)) { err = std::string("OpenGL function missing: ") + (missing ? missing : "?"); return false; }
+#ifdef SSNE_GLES
+    g_es_clip = has_extension("GL_EXT_clip_cull_distance");
+    g_es_dual = has_extension("GL_EXT_blend_func_extended");
+    g_es_clamp = has_extension("GL_EXT_depth_clamp");
+    log_message(std::string("[gpu] OpenGL ES: clip distances ") + (g_es_clip ? "yes" : "no") + ", dual-source blending " +
+                (g_es_dual ? "yes" : "no") + ", depth clamp " + (g_es_clamp ? "yes" : "no"));
+#endif
     g_scale = std::clamp(scale, 1, 8);
     update_scale_factors();
     g_info = std::string(reinterpret_cast<const char*>(GetString(RENDERER))) + " | " +

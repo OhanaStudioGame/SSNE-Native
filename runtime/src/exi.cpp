@@ -16,6 +16,7 @@
 
 #include <ctime>
 #include <cstdio>
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 #include <filesystem>
@@ -205,7 +206,8 @@ struct Ipl {
         memset(s, 0, 64);
         s[0x10] = 0;     // displayOffsetH
         s[0x11] = 0;     // ntd
-        s[0x12] = 0;     // language: English
+        const char* language = getenv("SSNE_LANGUAGE");  // 0 English, 1 German, 2 French, 3 Spanish, 4 Italian, 5 Dutch
+        s[0x12] = language ? uint8_t(std::clamp(atoi(language), 0, 5)) : 0;
         s[0x13] = 0x2C;  // flags: stereo (bit 2), + the bits a configured console has
         s[0x3A] = 0xFF;  // flashIDCheckSum[0] = ~sum(flashID[0]) (all zero)
         s[0x3B] = 0xFF;  // flashIDCheckSum[1]

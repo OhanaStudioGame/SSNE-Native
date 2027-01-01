@@ -7,3 +7,10 @@ game_data/
 *.ciso
 *.dol
 launcher.ini
+
+# Ohana Sam (Android)
+android/build/
+*.jeu
+*.iso
+*.dol
+recompiled/

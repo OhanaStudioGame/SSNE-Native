@@ -1,0 +1,8 @@
+#pragma once
+extern "C" double sqrt(double);
+namespace std {
+inline bool isnan(double v) { return __builtin_isnan(v); }
+inline double fabs(double v) { return __builtin_fabs(v); }
+inline float fabs(float v) { return __builtin_fabsf(v); }
+inline double sqrt(double v) { return __builtin_sqrt(v); }
+}

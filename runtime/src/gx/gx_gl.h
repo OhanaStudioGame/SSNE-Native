@@ -10,7 +10,17 @@
 #define SSNE_GLAPI
 #endif
 
+#if defined(__ANDROID__) && !defined(SSNE_GLES)
+#define SSNE_GLES 1
+#endif
+
 namespace ssne::gl {
+
+#ifdef SSNE_GLES
+constexpr bool kES = true;
+#else
+constexpr bool kES = false;
+#endif
 
 typedef unsigned int GLenum;
 typedef unsigned int GLuint;
@@ -67,6 +77,17 @@ enum : GLenum {
     COMPLETION_STATUS = 0x91B1,  // KHR / ARB_parallel_shader_compile
 };
 
+#ifdef SSNE_GLES
+#define SSNE_GL_DEPTH_FUNCS(X)                                                                                  \
+    X(void, ClearDepthf, (GLfloat d))                                                                           \
+    X(void, DepthRangef, (GLfloat n, GLfloat f))
+#else
+#define SSNE_GL_DEPTH_FUNCS(X)                                                                                  \
+    X(void, ClearDepth, (GLdouble d))                                                                           \
+    X(void, DepthRange, (GLdouble n, GLdouble f))                                                               \
+    X(void, LogicOp, (GLenum op))
+#endif
+
 #define SSNE_GL_FUNCS(X)                                                                                        \
     X(const GLubyte*, GetString, (GLenum name))                                                                 \
     X(GLenum, GetError, ())                                                                                     \
@@ -75,15 +96,12 @@ enum : GLenum {
     X(void, Viewport, (GLint x, GLint y, GLsizei w, GLsizei h))                                                 \
     X(void, Scissor, (GLint x, GLint y, GLsizei w, GLsizei h))                                                  \
     X(void, ClearColor, (GLfloat r, GLfloat g, GLfloat b, GLfloat a))                                           \
-    X(void, ClearDepth, (GLdouble d))                                                                           \
     X(void, Clear, (GLbitfield mask))                                                                           \
     X(void, ColorMask, (GLboolean r, GLboolean g, GLboolean b, GLboolean a))                                    \
     X(void, DepthMask, (GLboolean flag))                                                                        \
     X(void, DepthFunc, (GLenum func))                                                                           \
-    X(void, DepthRange, (GLdouble n, GLdouble f))                                                               \
     X(void, BlendFuncSeparate, (GLenum sr, GLenum dr, GLenum sa, GLenum da))                                    \
     X(void, BlendEquationSeparate, (GLenum rgb, GLenum alpha))                                                  \
-    X(void, LogicOp, (GLenum op))                                                                               \
     X(void, CullFace, (GLenum mode))                                                                            \
     X(void, FrontFace, (GLenum mode))                                                                           \
     X(void, GenTextures, (GLsizei n, GLuint* t))                                                                \
@@ -161,12 +179,19 @@ enum : GLenum {
     X(void, MaxShaderCompilerThreadsKHR, (GLuint count))                                                        \
     X(void, MaxShaderCompilerThreadsARB, (GLuint count))
 
-#define SSNE_GL_DECLARE(ret, name, args) \
+#define SSNE_GL_DECLARE(ret, name, args)   \
     typedef ret(SSNE_GLAPI* PFN_##name) args;  \
     extern PFN_##name name;
 SSNE_GL_FUNCS(SSNE_GL_DECLARE)
+SSNE_GL_DEPTH_FUNCS(SSNE_GL_DECLARE)
 SSNE_GL_OPTIONAL_FUNCS(SSNE_GL_DECLARE)
 #undef SSNE_GL_DECLARE
+
+#ifdef SSNE_GLES
+inline void ClearDepth(GLdouble d) { ClearDepthf(GLfloat(d)); }
+inline void DepthRange(GLdouble n, GLdouble f) { DepthRangef(GLfloat(n), GLfloat(f)); }
+inline void LogicOp(GLenum) {}
+#endif
 
 // Returns false (and the name of the first missing function) if any entry point is missing.
 bool load(void* (*getproc)(const char*), const char** missing);

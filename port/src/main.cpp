@@ -5,7 +5,12 @@
 #include <windows.h>
 #include <timeapi.h>
 #endif
+#ifdef __ANDROID__
+#include <GLES3/gl32.h>
+#include "android_port.h"
+#else
 #include <SDL_opengl.h>
+#endif
 #include <imgui.h>
 #include <imgui_impl_opengl3.h>
 #include <imgui_impl_sdl2.h>
@@ -54,6 +59,9 @@ void log_line(const std::string& s) {
     g_log.push_back(s);
     if (g_log.size() > 4000) g_log.pop_front();
     if (g_log_file) { fprintf(g_log_file, "%s\n", s.c_str()); fflush(g_log_file); }
+#ifdef __ANDROID__
+    printf("%s\n", s.c_str());  // the journal
+#endif
     g_scroll_to_bottom = true;
 }
 
@@ -279,6 +287,9 @@ void update_ui_scale(SDL_Window* win) {
     SDL_GetWindowSize(win, &ww, &wh);
     SDL_GL_GetDrawableSize(win, &dw, &dh);
     float s = ww > 0 ? std::clamp(std::round(float(dw) / ww * 4) / 4, 1.f, 3.f) : 1.f;
+#ifdef __ANDROID__
+    s = std::clamp(std::round(float(std::min(dw, dh)) / 480 * 4) / 4, 1.f, 4.f);  // the window is in pixels here
+#endif
     if (s == g_ui_scale) return;
     bool rebuild = g_ui_scale != 0;
     g_ui_scale = s;
@@ -287,7 +298,11 @@ void update_ui_scale(SDL_Window* win) {
     ImFontConfig cfg;
     cfg.SizePixels = std::round(13 * s);
     io.Fonts->AddFontDefault(&cfg);
+#ifdef __ANDROID__
+    io.FontGlobalScale = 1;
+#else
     io.FontGlobalScale = 13 / cfg.SizePixels;
+#endif
     if (rebuild) { ImGui_ImplOpenGL3_DestroyFontsTexture(); ImGui_ImplOpenGL3_CreateFontsTexture(); }
 }
 
@@ -571,7 +586,11 @@ void update_prompts() {
     static const int kSlots[7] = {port::ACT_A, port::ACT_B, port::ACT_X, port::ACT_Y, port::ACT_Z, port::ACT_L, port::ACT_R};
     std::string style = g_set.prompts;
     if (style == "auto") {
+#ifdef __ANDROID__
+        style = "gamecube";  // the touch buttons are named after them
+#else
         style = "keyboard";
+#endif
         if (g_last_pad && g_input_pad) {
             SDL_GameControllerType t = SDL_GameControllerGetType(g_last_pad);
             style = (t == SDL_CONTROLLER_TYPE_PS3 || t == SDL_CONTROLLER_TYPE_PS4 || t == SDL_CONTROLLER_TYPE_PS5) ? "playstation" : "xbox";
@@ -766,6 +785,34 @@ void update_input(float dt) {
         if (len > kRadius * 0.35f) { kbm.lx += wheel_vx / len; kbm.ly += wheel_vy / len; }
         g_mouse_dx = g_mouse_dy = 0;
     }
+#ifdef __ANDROID__
+    {
+        static uint32_t held = 0;  // pressed when control changed: only count once released
+        static bool touch_control = true;
+        const android_port::Touch touch = android_port::take_touch();
+        if (control != touch_control) { held = touch.buttons & (ssne::PAD_L | ssne::PAD_R | ssne::PAD_A); touch_control = control; }
+        held &= touch.buttons;
+        const uint32_t bits = touch.buttons & ~held;
+        static const struct { uint32_t bit; int action; } kTouch[] = {
+            {ssne::PAD_A, port::ACT_A}, {ssne::PAD_B, port::ACT_B}, {ssne::PAD_X, port::ACT_X}, {ssne::PAD_Y, port::ACT_Y},
+            {ssne::PAD_Z, port::ACT_Z}, {ssne::PAD_START, port::ACT_START}, {ssne::PAD_L, port::ACT_L}, {ssne::PAD_R, port::ACT_R},
+            {ssne::PAD_UP, port::ACT_DPAD_UP}, {ssne::PAD_DOWN, port::ACT_DPAD_DOWN},
+            {ssne::PAD_LEFT, port::ACT_DPAD_LEFT}, {ssne::PAD_RIGHT, port::ACT_DPAD_RIGHT}};
+        for (const auto& k : kTouch)
+            if (bits & k.bit) act[k.action == port::ACT_L && !control ? int(port::ACT_A) : k.action] = 1;
+        kbm.lx += touch.lx;
+        kbm.ly += touch.ly;
+        if (touch.dx != 0 || touch.dy != 0) {
+            if (ssne::mouse_aim_active()) {
+                ssne::mouse_aim_add(double(touch.dx) * 3.2, double(-touch.dy) * 2.4);
+            } else {
+                const float k = 30.f / std::max(dt * 60.f, 0.25f);
+                kbm.cx += std::clamp(touch.dx * k, -1.f, 1.f);
+                kbm.cy += std::clamp(-touch.dy * k, -1.f, 1.f);
+            }
+        }
+    }
+#endif
     for (int i = 0; i < kPadSlots; i++)
         if (g_pads[i] && slot_player(i) >= 0) pad_input(g_pads[i], players[slot_player(i)], control, held_pad_jump[i]);
     kbm.ly += act[port::ACT_MOVE_UP] - act[port::ACT_MOVE_DOWN];
@@ -1244,6 +1291,13 @@ int main(int argc, char** argv) {
         base_dir = base ? base : "";
         SDL_free(base);
     }
+#ifdef __ANDROID__
+    for (int i = 1; i + 1 < argc; i++) if (std::string(argv[i]) == "--base") base_dir = std::string(argv[i + 1]) + "/";
+    android_port::start_journal(base_dir + "journal.txt");
+    g_set.aspect = 3;
+    g_set.top_bar = 1;
+    g_set.fullscreen = true;
+#endif
     g_settings_path = base_dir + "settings.ini";
     bool have_file = port::load_settings(g_set, g_settings_path);
     // Command-line options override settings.ini for this run (and are saved if the menu changes anything).
@@ -1251,6 +1305,14 @@ int main(int argc, char** argv) {
         std::string a = argv[i];
         if (a == "--data" && i + 1 < argc) data_dir = argv[++i];
         else if (a == "--headless") headless = true;
+#ifdef __ANDROID__
+        else if (a == "--base" && i + 1 < argc) ++i;
+        else if (a == "--game" && i + 1 < argc) {
+            std::string why;
+            if (!android_port::load_game_library(argv[++i], why)) log_line("[app] " + why);
+            else log_line("[app] game code loaded: " + std::to_string(g_ssne_func_count) + " functions");
+        }
+#endif
         else if (a == "--fullscreen") g_set.fullscreen = true;
         else if (a == "--volume" && i + 1 < argc) g_set.volume = std::clamp(atoi(argv[++i]), 0, 200);
         else if (a == "--mute") g_set.muted = true;
@@ -1298,7 +1360,9 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     timeBeginPeriod(1);  // 1 ms sleeps for the audio/VI/alarm timers (default is ~15.6 ms)
 #endif
+#ifndef __ANDROID__
     g_log_file = fopen("ssne.log", "w");
+#endif
     ssne::set_log_sink([](const char* line) { log_line(line); });
     log_line(have_file ? "[port] settings: " + g_settings_path : "[port] settings: defaults (" + g_settings_path + " will be created)");
     if (!have_file) save_now();
@@ -1316,6 +1380,12 @@ int main(int argc, char** argv) {
     // Rumble on PlayStation controllers goes through SDL's HIDAPI drivers, which keep it off unless asked.
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4_RUMBLE, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5_RUMBLE, "1");
+#ifdef __ANDROID__
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+    SDL_SetHint(SDL_HINT_ACCELEROMETER_AS_JOYSTICK, "0");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
+#endif
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;
@@ -1324,13 +1394,20 @@ int main(int argc, char** argv) {
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)  // no audio device: play silently
         log_line(std::string("[audio] audio unavailable: ") + SDL_GetError());
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
+#ifdef __ANDROID__
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 2);
+    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_ES);
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
+#endif
     int wx, wy, ww, wh;
     initial_window_geometry(wx, wy, ww, wh);
     SDL_Window* win = SDL_CreateWindow("Serious Sam: Next Encounter Native", wx, wy, ww, wh,
                                        SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_ALLOW_HIGHDPI |
-                                           (g_set.win_max ? SDL_WINDOW_MAXIMIZED : 0));
+                                           (g_set.win_max ? SDL_WINDOW_MAXIMIZED : 0) |
+                                           (g_set.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0));
+    if (!win) { log_line(std::string("[port] no window: ") + SDL_GetError()); return 1; }
     SDL_GLContext gl = SDL_GL_CreateContext(win);
     bool core = gl != nullptr;
     if (!gl) {  // no GL 3.3 core: fall back to a basic context and the software renderer
@@ -1380,7 +1457,11 @@ int main(int argc, char** argv) {
     ImGui::StyleColorsDark();
     update_ui_scale(win);
     ImGui_ImplSDL2_InitForOpenGL(win, gl);
+#ifdef __ANDROID__
+    ImGui_ImplOpenGL3_Init("#version 300 es");
+#else
     ImGui_ImplOpenGL3_Init(core ? "#version 330 core" : "#version 130");
+#endif
 
     open_audio();
     std::thread(watchdog).detach();
@@ -1489,7 +1570,9 @@ int main(int argc, char** argv) {
                 }
                 break;
             case SDL_CONTROLLERBUTTONDOWN:
+#ifndef __ANDROID__  // the app has its own menu
                 if (e.cbutton.button == SDL_CONTROLLER_BUTTON_BACK) toggle_menu();
+#endif
                 break;
             case SDL_CONTROLLERDEVICEADDED:  // which: device index
                 open_pad(e.cdevice.which);
@@ -1535,6 +1618,15 @@ int main(int argc, char** argv) {
         }
         update_rumble();
         bool background = !g_focused && g_set.pause_unfocused;
+#ifdef __ANDROID__
+        background = android_port::app_paused();
+        switch (android_port::take_command()) {
+        case android_port::CMD_SAVE: request_state(true, g_set.state_slot); break;
+        case android_port::CMD_LOAD: request_state(false, g_set.state_slot); break;
+        case android_port::CMD_QUIT: quit = true; break;
+        default: break;
+        }
+#endif
         // A save / load requested from the menu needs the game to reach its next frame: don't hold it meanwhile.
         ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background);
         handle_state_result();
@@ -1564,6 +1656,14 @@ int main(int argc, char** argv) {
                          (unsigned long long)gs.cached_programs,
                          (unsigned long long)gs.render_targets, gs.frame_ms, ssne::gpu_renderer_take_max_frame_ms(), g_auto.gpu_ms,
                          o.w, o.h, ssne::gpu_renderer_scale(), g_set.scale < 0 ? ", native" : g_set.scale ? "" : ", automatic");
+                log_line(buf);
+                static uint64_t shown_before = 0;
+                static uint32_t shown_at = SDL_GetTicks() - 10000;
+                snprintf(buf, sizeof(buf), "[app] %.1f new images per second on screen, display sync %s, player control %s",
+                         (g_shown_frames - shown_before) * 1000.0 / std::max(1u, SDL_GetTicks() - shown_at),
+                         ssne::vi_host_sync() ? "on" : "off", ssne::player_control_active() ? "yes" : "no");
+                shown_before = g_shown_frames;
+                shown_at = SDL_GetTicks();
                 log_line(buf);
             }
         }
