@@ -1620,7 +1620,10 @@ const char* kCopyConvFS =
     "#version 330 core\n"
     "uniform sampler2D u_src;\nuniform ivec4 u_rect;\nuniform ivec4 u_mode;\nout vec4 o;\n"
     SSNE_REINT_FUNC
-    "void main() { o = reint(texelFetch(u_src, u_rect.xy + ivec2(gl_FragCoord.xy), 0), u_mode); }\n";
+    "void main() {\n  ivec2 d = ivec2(gl_FragCoord.xy);\n  vec4 c;\n"
+    "  if (u_rect.z != 0) {  // half size: as kCopyFS, rounded as its framebuffer would\n"
+    "    c = textureLod(u_src, (vec2(u_rect.xy) + vec2(d) * 2.0 + 1.0) / vec2(textureSize(u_src, 0)), 0.0);\n"
+    "    c = floor(c * 255.0 + 0.5) / 255.0;\n  } else c = texelFetch(u_src, u_rect.xy + d, 0);\n  o = reint(c, u_mode);\n}\n";
 
 // Side fill: renders the kFillW x kFillH fill texture from a mip level of the output, 3x3 blur, darkened.
 const char* kFillFS =
@@ -2007,6 +2010,75 @@ void run_clear(const GpuCmd& cmd) {
 
 GLint g_copy_u_src = -1;
 
+// Phones: a copy into part of an earlier copy is written into that copy's own texture, as on the console, already in the
+// format it is read as. (A new texture each time moved the whole picture through memory three times per copy: with four
+// players there are eight of them in a frame.) Nothing reads the earlier copy afterwards: its texels are overwritten.
+bool copy_in_place(const GpuCmd& cmd, int w, int h, int xoff, int yoff, int bw, int bh, int nat) {
+    if (!kES || !cmd.base_copy_id || nat < 0 || g_msaa > 1 || raw_copies() || !g_copy_conv_prog) return false;
+    const GLint mode[4] = {cmd.copy_fmt, nat, cmd.intensity ? 1 : 0, 0};
+    PooledTex entry{};
+    pass_state();
+    if (auto base = g_copies.find(cmd.base_copy_id); base != g_copies.end()) {
+        note_copy_use(cmd.base_copy_id);
+        entry = base->second;
+        g_copies.erase(base);
+        if (!entry.converted) {
+            if (entry.conv.tex && entry.conv_fmt == nat) {
+                rt_release(entry.rt);
+                entry.rt = entry.conv;
+            } else {
+                RT out = rt_acquire(entry.rt.w, entry.rt.h);
+                BindFramebuffer(FRAMEBUFFER, out.fbo);
+                discard_target();
+                Viewport(0, 0, out.w, out.h);
+                sc_program(g_reint_prog);
+                Uniform4iv(g_reint_u_mode, 1, mode);
+                sc_texture(0, entry.rt.tex);
+                sc_sampler(0, 0);
+                DrawArrays(TRIANGLES, 0, 3);
+                release_copy(entry);
+                entry.rt = out;
+            }
+            entry.conv = {};
+        }
+    }
+    if (entry.rt.w != w || entry.rt.h != h) {  // the first parts, or another resolution
+        RT t = rt_acquire(w, h);
+        BindFramebuffer(FRAMEBUFFER, t.fbo);
+        ClearColor(0, 0, 0, 0);
+        Clear(COLOR_BUFFER_BIT);
+        if (entry.rt.tex) {
+            const int cw = std::min(w, entry.rt.w), ch = std::min(h, entry.rt.h);
+            BindFramebuffer(READ_FRAMEBUFFER, entry.rt.fbo);
+            BindFramebuffer(DRAW_FRAMEBUFFER, t.fbo);
+            BlitFramebuffer(0, 0, cw, ch, 0, 0, cw, ch, COLOR_BUFFER_BIT, NEAREST);
+            rt_release(entry.rt);
+        }
+        entry.rt = t;
+    }
+    entry.converted = true;
+    entry.conv_fmt = nat;
+    entry.last_used = g_frame_no;
+    BindFramebuffer(FRAMEBUFFER, entry.rt.fbo);
+    Viewport(xoff, yoff, bw, bh);
+    sc_cap(SCISSOR_TEST, true);
+    sc_scissor(xoff, yoff, bw, bh);
+    sc_program(g_copy_conv_prog);
+    const GLint rect[4] = {SX(cmd.x) - (cmd.half ? 2 * xoff : xoff), SY(cmd.y) - (cmd.half ? 2 * yoff : yoff), cmd.half ? 1 : 0, 0};
+    Uniform4iv(g_copy_conv_u_rect, 1, rect);
+    Uniform4iv(g_copy_conv_u_mode, 1, mode);
+    sc_texture(0, g_cur_color);
+    sc_sampler(0, 0);
+    DrawArrays(TRIANGLES, 0, 3);
+    sc_cap(SCISSOR_TEST, false);
+    if (auto old = g_copies.find(cmd.copy_id); old != g_copies.end()) release_copy(old->second);
+    g_copies[cmd.copy_id] = entry;
+    BindFramebuffer(FRAMEBUFFER, g_cur_fbo);
+    Viewport(0, 0, SX(EFB_W), SY(EFB_H));
+    g_stats.tex_copies++;
+    return true;
+}
+
 void run_copy_tex(const GpuCmd& cmd) {
     // A copy into part of an earlier copy (see GpuCmd::base_copy_id): start from the earlier copy's texels and write
     // this copy into them at dst_col, dst_row.
@@ -2017,12 +2089,13 @@ void run_copy_tex(const GpuCmd& cmd) {
     int xoff = comp ? SX(cmd.dst_col) : 0, yoff = comp ? SY(cmd.dst_row) : 0;
     int bw = comp ? std::min(w - xoff, std::max(1, SX(cmd.dst_col + std::max(1, cmd.out_w)) - xoff)) : w;
     int bh = comp ? std::min(h - yoff, std::max(1, SY(cmd.dst_row + std::max(1, cmd.out_h)) - yoff)) : h;
+    const int nat = cmd.copy_fmt_known ? natural_tex_fmt(cmd.copy_fmt) : -1;
+    if (copy_in_place(cmd, w, h, xoff, yoff, bw, bh, nat)) return;
     RT t = rt_acquire(w, h);
     PooledTex entry{t, g_frame_no};
     // Source origin in internal pixels; the shader reads it at gl_FragCoord (x2 for half-size copies), which starts at
     // xoff, yoff when writing into part of a composite.
     GLint rect[4] = {SX(cmd.x) - (cmd.half ? 2 * xoff : xoff), SY(cmd.y) - (cmd.half ? 2 * yoff : yoff), cmd.half ? 1 : 0, 0};
-    int nat = cmd.copy_fmt_known ? natural_tex_fmt(cmd.copy_fmt) : -1;
     // Full-size copies (texel exact) also get their natural-format conversion in the same pass. Half-size copies are
     // box filtered: their stored value is rounded by the framebuffer, so they keep the separate pass on the result.
     // Composites keep only the raw copy (reads reinterpret it as needed).

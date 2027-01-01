@@ -215,6 +215,8 @@ int native_height(SDL_Window* win) {
 // refresh late too: the picture then stays at half rate although each single frame would be in time. A second frame is
 // only executed to pay back time really lost, and being on time again cancels what is owed. Where single frames are late
 // all the same (a scene too heavy for the phone), pairs keep the game at its speed; singles are tried again later.
+// Except where executing a frame is itself what takes the time (four players): a pair then takes twice as long and only
+// hides half of the images.
 struct Pacing {
     double owed = 0;
     int since_double = 0;
@@ -223,6 +225,15 @@ struct Pacing {
     std::chrono::steady_clock::time_point last{};
     uint32_t passes = 0, doubles = 0, fallbacks = 0;
     double execute_ms = 0, swap_ms = 0, worst_ms = 0;
+    double cost = 0;  // smoothed time to execute one frame
+    bool heavy = false;
+
+    void executed(double ms, int count) {
+        execute_ms += ms;
+        if (ms > 250) return;  // loading, shaders
+        cost += (ms / count - cost) * 0.05;
+        heavy = cost > (heavy ? 11 : 14);
+    }
 
     int frames() {
         auto now = std::chrono::steady_clock::now();
@@ -235,6 +246,7 @@ struct Pacing {
         else if (period > 18.5) owed = std::min(owed + (period - 16.7) / 16.7, 1.5);
         else owed = std::max(0.0, owed - 0.5);
         if (period < 200) usual += (period - usual) * 0.02;
+        if (heavy) { usual = 16.7; owed = 0; pairs_until = {}; return 1; }
         if (now < pairs_until) { usual = 16.7; owed = 0; return 2; }
         if (usual > 21) {
             pairs_until = now + std::chrono::seconds(8);
@@ -1923,8 +1935,10 @@ int main(int argc, char** argv) {
                 const int count = g_pacing.frames();
                 if (!ssne::paused() && ssne::gpu_renderer_queued() == 0) ssne::gpu_renderer_wait(6);
                 auto t0 = std::chrono::steady_clock::now();
+                const uint64_t before = ssne::gpu_renderer_stats().frames;
                 new_frame = ssne::gpu_renderer_run(count);
-                g_pacing.execute_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (new_frame) g_pacing.executed(ms, std::min(count, std::max(1, int(ssne::gpu_renderer_stats().frames - before))));
             }
 #else
             new_frame = ssne::gpu_renderer_run(2);
@@ -1956,8 +1970,8 @@ int main(int argc, char** argv) {
                          ssne::vi_host_sync() ? "on" : "off", ssne::player_control_active() ? "yes" : "no");
                 log_line(buf);
                 const double passes = std::max(1u, g_pacing.passes);
-                snprintf(buf, sizeof(buf), "[app] pacing: %u passes, %u double, %u times too slow, execute %.1f ms, swap %.1f ms, longest %.0f ms",
-                         g_pacing.passes, g_pacing.doubles, g_pacing.fallbacks, g_pacing.execute_ms / passes, g_pacing.swap_ms / passes, g_pacing.worst_ms);
+                snprintf(buf, sizeof(buf), "[app] pacing: %u passes, %u double, %u times too slow, execute %.1f ms (%.1f a frame%s), swap %.1f ms, longest %.0f ms",
+                         g_pacing.passes, g_pacing.doubles, g_pacing.fallbacks, g_pacing.execute_ms / passes, g_pacing.cost, g_pacing.heavy ? ", heavy" : "", g_pacing.swap_ms / passes, g_pacing.worst_ms);
                 g_pacing.passes = g_pacing.doubles = g_pacing.fallbacks = 0;
                 g_pacing.execute_ms = g_pacing.swap_ms = g_pacing.worst_ms = 0;
                 shown_before = g_shown_frames;
