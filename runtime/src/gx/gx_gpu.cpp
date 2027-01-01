@@ -520,7 +520,27 @@ struct PooledTex {
 };
 // Phones render in tiles: every pass over a full-size texture moves it through slow memory. Copies are written once, in
 // the format they are normally read as; the raw texels are kept too only after a game was seen to need them.
-bool g_raw_copies = !kES;
+uint64_t g_raw_until = 0;  // frame
+bool raw_copies() { return !kES || g_frame_no < g_raw_until; }
+void need_raw_copies() { g_raw_until = g_frame_no + 300; }
+// Copies no draw of their own frame reads, by kind: after many of those, with none read by a later frame, they are skipped.
+struct CopyUse { int unused = 0; bool late = false; };
+std::unordered_map<uint64_t, CopyUse> g_copy_use;
+std::unordered_map<uint64_t, std::pair<uint64_t, uint64_t>> g_copy_kind;  // copy id: kind, frame
+uint64_t copy_kind(const GpuCmd& c) { return uint64_t(c.w) | uint64_t(c.h) << 12 | uint64_t(c.x) << 24 | uint64_t(c.y) << 36 | uint64_t(c.copy_fmt) << 48 | uint64_t(c.half) << 56; }
+void note_copy_use(uint64_t id) {
+    auto it = g_copy_kind.find(id);
+    if (it != g_copy_kind.end() && it->second.second != g_frame_no) g_copy_use[it->second.first].late = true;
+}
+
+// Where draws go: the EFB, or a small stand-in for the little pictures (shadows, glows) the game draws in a corner of
+// the cleared EFB, copies and clears again. In tiles, each of those would move the whole EFB through memory twice.
+GLuint g_cur_fbo = 0, g_cur_color = 0;
+GLuint g_small_fbo = 0, g_small_color = 0, g_small_depth = 0;
+int g_small_w = 0, g_small_h = 0;
+constexpr int kSmall = 256;
+// A clear of the whole picture waits until something is drawn: right before a draw it costs nothing.
+struct PendingClear { bool on = false; uint32_t color = 0, z = 0; } g_clear;
 // The bound framebuffer is about to be written completely: its old contents need not be fetched.
 void discard_target(int colors = 1) {
     static const GLenum all[2] = {COLOR_ATTACHMENT0, COLOR_ATTACHMENT1};
@@ -586,6 +606,8 @@ void create_efb() {
         g_efb_fbo = fbo_for(g_efb_color, g_efb_depth);
     }
     BindFramebuffer(FRAMEBUFFER, g_efb_fbo);
+    g_cur_fbo = g_efb_fbo;
+    g_cur_color = g_efb_color;
     ClearColor(0, 0, 0, 0);
     ClearDepth(1.0);
     sc_cap(SCISSOR_TEST, false);
@@ -607,6 +629,7 @@ GLuint efb_color_for_read(int x0, int y0, int x1, int y1) {
 GLuint texture_for(const Texture* t) {
     if (!t || t->w == 0) return g_white;
     if (t->efb_copy >= 0) {
+        if (kES) note_copy_use(uint64_t(t->efb_copy));
         uint64_t key = uint64_t(t->efb_copy) * 16 + t->tex_fmt;
         auto it = g_views.find(key);
         if (it != g_views.end()) { it->second.last_used = g_frame_no; return it->second.rt.tex; }
@@ -616,8 +639,8 @@ GLuint texture_for(const Texture* t) {
         if (ct->second.conv.tex && ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.conv.tex; }
         if (ct->second.converted) {
             if (ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
-            g_raw_copies = true;
-        }
+            need_raw_copies();
+        } else if (ct->second.conv.tex) need_raw_copies();
         if (t->copy_fmt == 6 && t->tex_fmt == 6) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
         // Reinterpret: encode each texel as the copy format, decode it as the texture format.
         g_phase = "reinterpret";
@@ -633,7 +656,7 @@ GLuint texture_for(const Texture* t) {
         sc_texture(0, ct->second.rt.tex);
         sc_sampler(0, 0);
         DrawArrays(TRIANGLES, 0, 3);
-        BindFramebuffer(FRAMEBUFFER, g_efb_fbo);
+        BindFramebuffer(FRAMEBUFFER, g_cur_fbo);
         Viewport(0, 0, SX(EFB_W), SY(EFB_H));
         g_views[key] = {out, g_frame_no};
         if (g_dumping) {
@@ -740,6 +763,17 @@ std::string color_in(uint32_t sel, const StageCfg& st) {
     case 14: return konst_color(st.kcsel);
     default: return "ivec3(0)";
     }
+}
+// Combiner inputs a, b, c take the low 8 bits of a register. Where the value is known to be 0..255 already the mask is
+// left out: an Adreno driver drops a clamp to 0..255 that is followed by "& 255", and bright colours then wrap around.
+struct InRange { bool rgb[4] = {}, a[4] = {}; };
+const char* color_mask8(uint32_t sel, const InRange& r) {
+    if (sel < 8) return ((sel & 1) ? r.a[sel / 2] : r.rgb[sel / 2]) ? "" : " & 255";
+    return sel == 14 ? " & 255" : "";
+}
+const char* alpha_mask8(uint32_t sel, const InRange& r) {
+    if (sel < 4) return r.a[sel] ? "" : " & 255";
+    return sel == 6 ? " & 255" : "";
 }
 std::string alpha_in(uint32_t sel, const StageCfg& st) {
     switch (sel) {
@@ -919,6 +953,7 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
                  "]) * 255.0 + 0.5));\n    iind[" + std::to_string(i) + "] = ivec3(r.a, r.b, r.g); }\n";
         }
     }
+    InRange known;
     for (int si = 0; si < c.stages; si++) {
         const StageCfg& st = c.st[si];
         s += "  // stage " + std::to_string(si) + "\n";
@@ -992,8 +1027,8 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
             uint32_t sd = ce & 15, sc = (ce >> 4) & 15, sb = (ce >> 8) & 15, sa = (ce >> 12) & 15;
             uint32_t bias = (ce >> 16) & 3, op = (ce >> 18) & 1, clampf = (ce >> 19) & 1, scale = (ce >> 20) & 3;
             uint32_t dest = (ce >> 22) & 3;
-            s += "  { ivec3 a = " + color_in(sa, st) + " & 255, b = " + color_in(sb, st) + " & 255, cc = " + color_in(sc, st) +
-                 " & 255, d = " + color_in(sd, st) + ";\n    ivec3 v;\n";
+            s += "  { ivec3 a = " + color_in(sa, st) + color_mask8(sa, known) + ", b = " + color_in(sb, st) + color_mask8(sb, known) +
+                 ", cc = " + color_in(sc, st) + color_mask8(sc, known) + ", d = " + color_in(sd, st) + ";\n    ivec3 v;\n";
             if (bias == 3) {
                 uint32_t mode = (scale << 1) | op;
                 switch (mode) {
@@ -1019,8 +1054,8 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
             uint32_t ad = (ae >> 4) & 7, ac = (ae >> 7) & 7, ab = (ae >> 10) & 7, aa = (ae >> 13) & 7;
             uint32_t abias = (ae >> 16) & 3, aop = (ae >> 18) & 1, aclamp = (ae >> 19) & 1, ascale = (ae >> 20) & 3;
             uint32_t adest = (ae >> 22) & 3;
-            s += "    int aa = " + alpha_in(aa, st) + " & 255, ab = " + alpha_in(ab, st) + " & 255, ac = " + alpha_in(ac, st) +
-                 " & 255, ad = " + alpha_in(ad, st) + ";\n    int av;\n";
+            s += "    int aa = " + alpha_in(aa, st) + alpha_mask8(aa, known) + ", ab = " + alpha_in(ab, st) + alpha_mask8(ab, known) +
+                 ", ac = " + alpha_in(ac, st) + alpha_mask8(ac, known) + ", ad = " + alpha_in(ad, st) + ";\n    int av;\n";
             if (abias == 3) {
                 uint32_t mode = (ascale << 1) | aop;
                 s += (mode & 1) ? "    av = ad + ((aa == ab) ? ac : 0);\n" : "    av = ad + ((aa > ab) ? ac : 0);\n";
@@ -1034,6 +1069,8 @@ std::string gen_fs(const DrawCfg& c, int ntex, bool zsnap) {
             s += aclamp ? "    av = clamp(av, 0, 255);\n" : "    av = clamp(av, -1024, 1023);\n";
             s += "    R[" + std::to_string(dest) + "].rgb = cres;\n";
             s += "    R[" + std::to_string(adest) + "].a = av; }\n";
+            known.rgb[dest] = clampf != 0;
+            known.a[adest] = aclamp != 0;
         }
     }
     s += "  ivec4 o = clamp(R[0], 0, 255);\n";
@@ -1871,15 +1908,82 @@ void run_draw(const GpuFrame& f, const GpuCmd& cmd) {
     g_stats.triangles += cmd.idx_count / 3;
 }
 
+bool whole_clear(const GpuCmd& c) {
+    return kES && c.type == GpuCmd::CLEAR && c.x == 0 && c.y == 0 && c.w >= EFB_W && c.h >= 448 && c.cu && c.au && c.zu;
+}
+void clear_everything(uint32_t color, uint32_t z) {
+    sc_cap(SCISSOR_TEST, false);
+    sc_color_mask(1, 1, 1, 1);
+    sc_depth_mask(1);
+    ClearColor(float(color & 255) / 255.f, float((color >> 8) & 255) / 255.f, float((color >> 16) & 255) / 255.f, float(color >> 24) / 255.f);
+    ClearDepth(double(z) / 16777215.0);
+    Clear(COLOR_BUFFER_BIT | DEPTH_BUFFER_BIT | STENCIL_BUFFER_BIT);
+}
+void flush_clear() {
+    if (!g_clear.on) return;
+    g_clear.on = false;
+    clear_everything(g_clear.color, g_clear.z);
+}
+
+// The draws from command i up to a copy of a small corner that is then cleared back to what the whole EFB holds:
+// returns the index of that clear, 0 if this isn't the case.
+size_t small_picture(const GpuFrame& f, size_t i) {
+    if (!kES || !g_clear.on || g_msaa > 1) return 0;
+    size_t j = i;
+    while (j < f.cmds.size() && f.cmds[j].type == GpuCmd::DRAW) if (++j - i > 8) return 0;
+    if (j == i || j + 1 >= f.cmds.size()) return 0;
+    const GpuCmd &c = f.cmds[j], &k = f.cmds[j + 1];
+    if (c.type != GpuCmd::COPY_TEX || c.x || c.y || c.w > kSmall || c.h > kSmall || c.base_copy_id) return 0;
+    if (k.type != GpuCmd::CLEAR || k.x || k.y || k.w != c.w || k.h != c.h || !k.cu || !k.au || !k.zu || k.color != g_clear.color ||
+        k.z != g_clear.z) return 0;
+    for (size_t d = i; d < j; d++) {
+        const GpuCmd& m = f.cmds[d];
+        const GpuState& st = f.states[m.state];
+        if (st.cfg.scissor_x1 < c.w && st.cfg.scissor_y1 < c.h) continue;
+        if (m.vcount > 4000) return 0;
+        for (uint32_t v = 0; v < m.vcount; v++) {  // nothing may land outside the corner
+            float p[4];
+            memcpy(p, f.vtx.data() + m.vtx_off + size_t(v) * m.stride, 16);
+            if (!(p[3] > 1e-4f)) return 0;
+            const float x = p[0] / p[3] * st.vp[0] + st.vp[3] - 342.f - st.cfg.xoff;
+            const float y = p[1] / p[3] * st.vp[1] + st.vp[4] - 342.f - st.cfg.yoff;
+            if (!(x > -1 && y > -1 && x < float(c.w) + 0.01f && y < float(c.h) + 0.01f)) return 0;
+        }
+    }
+    return j + 1;
+}
+void begin_small() {
+    const int w = SX(kSmall), h = SY(kSmall);
+    if (w != g_small_w || h != g_small_h) {
+        if (g_small_fbo) { DeleteFramebuffers(1, &g_small_fbo); sc_delete_texture(g_small_color); sc_delete_texture(g_small_depth); }
+        g_small_color = make_tex(w, h, RGBA8, RGBA, UNSIGNED_BYTE, nullptr, true);
+        g_small_depth = make_tex(w, h, DEPTH24_STENCIL8, DEPTH_STENCIL, UNSIGNED_INT_24_8, nullptr);
+        g_small_fbo = fbo_for(g_small_color, g_small_depth);
+        g_small_w = w; g_small_h = h;
+    }
+    g_cur_fbo = g_small_fbo;
+    g_cur_color = g_small_color;
+    BindFramebuffer(FRAMEBUFFER, g_small_fbo);
+    clear_everything(g_clear.color, g_clear.z);
+}
+void end_small() {
+    g_cur_fbo = g_efb_fbo;
+    g_cur_color = g_efb_color;
+    BindFramebuffer(FRAMEBUFFER, g_efb_fbo);
+}
+
 void run_clear(const GpuCmd& cmd) {
+    if (whole_clear(cmd)) { g_clear = {true, cmd.color, cmd.z}; return; }
+    flush_clear();
     sc_cap(SCISSOR_TEST, true);
     sc_scissor(SX(cmd.x), SY(cmd.y), SX(cmd.x + cmd.w) - SX(cmd.x), SY(cmd.y + cmd.h) - SY(cmd.y));
     sc_cap(COLOR_LOGIC_OP, false);
     GLbitfield mask = 0;
     // The whole picture (the rows below it are never shown): without the scissor the clear needs no old contents.
-    if (kES && cmd.x == 0 && cmd.y == 0 && cmd.w >= EFB_W && cmd.h >= 448 && cmd.cu && cmd.zu) {
+    if (kES && cmd.x == 0 && cmd.y == 0 && cmd.w >= EFB_W && cmd.h >= 448) {
         sc_cap(SCISSOR_TEST, false);
-        mask |= STENCIL_BUFFER_BIT;
+        if (cmd.zu) mask |= STENCIL_BUFFER_BIT;
+        if (cmd.cu && cmd.au) discard_target();
     }
     if (cmd.cu || cmd.au) {
         sc_color_mask(cmd.cu, cmd.cu, cmd.cu, cmd.au);
@@ -1921,7 +2025,7 @@ void run_copy_tex(const GpuCmd& cmd) {
     if (comp) {
         auto base = g_copies.find(cmd.base_copy_id);
         if (base != g_copies.end()) {
-            if (base->second.converted) g_raw_copies = true;
+            if (kES) { need_raw_copies(); note_copy_use(cmd.base_copy_id); }
             const RT& b = base->second.rt;
             BindFramebuffer(READ_FRAMEBUFFER, b.fbo);
             BindFramebuffer(DRAW_FRAMEBUFFER, t.fbo);
@@ -1937,7 +2041,7 @@ void run_copy_tex(const GpuCmd& cmd) {
             Clear(COLOR_BUFFER_BIT);
         }
     }
-    const bool once = mrt && !g_raw_copies && g_copy_conv_prog;
+    const bool once = mrt && !raw_copies() && g_copy_conv_prog;
     if (once) {
         mrt = false;
         BindFramebuffer(FRAMEBUFFER, t.fbo);
@@ -1979,13 +2083,13 @@ void run_copy_tex(const GpuCmd& cmd) {
         efb_color_for_read(sx, sy, std::min(sx + sw, SX(EFB_W)), std::min(sy + sh, SY(EFB_H)));
         BindFramebuffer(FRAMEBUFFER, fbo_now);
     }
-    sc_texture(0, g_msaa > 1 ? g_resolve_tex : g_efb_color);
+    sc_texture(0, g_msaa > 1 ? g_resolve_tex : g_cur_color);
     sc_sampler(0, 0);
     DrawArrays(TRIANGLES, 0, 3);
     auto old = g_copies.find(cmd.copy_id);
     if (old != g_copies.end()) release_copy(old->second);
     g_copies[cmd.copy_id] = entry;
-    BindFramebuffer(FRAMEBUFFER, g_efb_fbo);
+    BindFramebuffer(FRAMEBUFFER, g_cur_fbo);
     Viewport(0, 0, SX(EFB_W), SY(EFB_H));
     g_stats.tex_copies++;
 }
@@ -2125,7 +2229,7 @@ void outline(const GpuFrame& f) {
         s += b;
         draws = 0;
     }
-    log_message(s + (g_raw_copies ? " raw copies" : ""));
+    log_message(s + (raw_copies() ? " raw copies" : ""));
 }
 #endif
 
@@ -2165,7 +2269,39 @@ void execute(GpuFrame& f) {
         if (g_dump_log) fprintf(g_dump_log, "frame %llu, scale %d, %zu commands, renderer %s\n", (unsigned long long)g_frame_no, g_scale,
                                 f.cmds.size(), g_info.c_str());
     }
+    g_cur_fbo = g_efb_fbo;
+    g_cur_color = g_efb_color;
+    size_t small_end = 0;
+    std::unordered_map<uint64_t, bool> read_here;
+    if (kES) {
+        for (const auto& t : f.textures) if (t && t->efb_copy >= 0) read_here[uint64_t(t->efb_copy)] = true;
+        for (const GpuCmd& c : f.cmds) if (c.type == GpuCmd::COPY_TEX && c.base_copy_id) read_here[c.base_copy_id] = true;
+        if (g_frame_no % 600 == 0)
+            for (auto it = g_copy_kind.begin(); it != g_copy_kind.end();)
+                if (it->second.second + 300 < g_frame_no) it = g_copy_kind.erase(it); else ++it;
+    }
     for (const GpuCmd& c : f.cmds) {
+        if (kES) {
+            const size_t at = size_t(&c - f.cmds.data());
+            if (small_end) {
+                if (at == small_end) { small_end = 0; end_small(); continue; }  // cleared back: the EFB was never touched
+            } else if (c.type == GpuCmd::DRAW && g_clear.on && (small_end = small_picture(f, at))) {
+                begin_small();
+            } else if (c.type != GpuCmd::CLEAR) {
+                flush_clear();
+            }
+            if (c.type == GpuCmd::COPY_TEX) {
+                const uint64_t kind = copy_kind(c);
+                CopyUse& use = g_copy_use[kind];
+                g_copy_kind[c.copy_id] = {kind, g_frame_no};
+                if (read_here.count(c.copy_id)) use.unused = 0;
+                else if (++use.unused > 120 && !use.late) continue;
+            }
+            if (c.type == GpuCmd::COPY_XFB && at + 1 < f.cmds.size() && whole_clear(f.cmds[at + 1]) && InvalidateFramebuffer && g_msaa <= 1) {
+                static const GLenum depth[1] = {DEPTH_STENCIL_ATTACHMENT};
+                InvalidateFramebuffer(FRAMEBUFFER, 1, depth);  // cleared before it is used again
+            }
+        }
         if (g_dumping && g_dump_log) {
             if (c.type == GpuCmd::DRAW) {
                 const GpuState& gs = f.states[c.state];

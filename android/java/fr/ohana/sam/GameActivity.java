@@ -29,6 +29,7 @@ public final class GameActivity extends SDLActivity {
     @Override protected String[] getLibraries() { return new String[] {"main"}; }
     @Override protected String[] getArguments() {
         return new String[] {"--base", getFilesDir().getPath(), "--data", Disc.data(this).getPath(), "--game", Disc.code(this).getPath(),
+            "--counter", String.valueOf(TouchLayout.number(this, "counter", 1, 0, 1)),
             "--smooth", String.valueOf(TouchLayout.number(this, "smooth", 1, 0, 3)),
             "--scale", LauncherActivity.SCALES[LauncherActivity.scale(this)]};
     }

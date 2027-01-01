@@ -1229,6 +1229,23 @@ void draw_overlay(const std::string& data_dir, float dt) {
         fps_timer = 0;
     }
 
+#ifdef __ANDROID__
+    if (g_set.top_bar == 1) {  // large, clear of the rounded corner and the camera hole
+        const float unit = ImGui::GetMainViewport()->Size.y / 100.f;
+        ImGui::SetNextWindowPos(ImVec2(unit * 9, unit * 2.5f), ImGuiCond_Always);
+        ImGui::SetNextWindowBgAlpha(0.78f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(unit * 1.6f, unit * 0.8f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, unit * 1.2f);
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
+        ImGui::Begin("##fpsphone", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
+                                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(unit * 5.f / ImGui::GetFontSize());
+        const ImVec4 tint = fps >= 50 ? ImVec4(0.55f, 1, 0.45f, 1) : fps >= 35 ? ImVec4(1, 0.85f, 0.25f, 1) : ImVec4(1, 0.45f, 0.35f, 1);
+        ImGui::TextColored(tint, "%.0f FPS", fps);
+        ImGui::End();
+        ImGui::PopStyleVar(3);
+    } else
+#endif
     if (g_set.top_bar == 1) {  // frame rate only
         ImGui::SetNextWindowPos(ImVec2(8, 8), ImGuiCond_Always);
         ImGui::SetNextWindowBgAlpha(0.45f);
@@ -1413,6 +1430,7 @@ int main(int argc, char** argv) {
         else if (a == "--headless") headless = true;
 #ifdef __ANDROID__
         else if (a == "--base" && i + 1 < argc) ++i;
+        else if (a == "--counter" && i + 1 < argc) g_set.top_bar = atoi(argv[++i]) ? 1 : 0;
         else if (a == "--smooth" && i + 1 < argc) {
             static const char* const kModes[] = {"off", "fxaa", "msaa2", "msaa4"};
             g_set.antialiasing = kModes[std::clamp(atoi(argv[++i]), 0, 3)];

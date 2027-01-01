@@ -152,7 +152,8 @@ public final class LauncherActivity extends Activity {
             look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
         panel.addView(line(option("Bords lisses", "smooth", 1, EDGES),
             look.button("Fond d'écran", 15, Color.WHITE, Look.CARD, view -> chooseWallpaper())), look.row(8));
-        panel.addView(look.button("Journal (si ça plante)", 14, Look.PALE, Look.CARD, view -> showJournal()), look.row(8));
+        panel.addView(line(option("Compteur FPS", "counter", 1, new String[] {"Caché", "Affiché"}),
+            look.button("Journal", 15, Look.PALE, Look.CARD, view -> showJournal())), look.row(8));
     }
 
     private LinearLayout line(View left, View right) {
