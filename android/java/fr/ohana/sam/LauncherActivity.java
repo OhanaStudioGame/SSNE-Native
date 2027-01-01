@@ -109,7 +109,7 @@ public final class LauncherActivity extends Activity {
         TextView name = look.label("Ohana Sam", 40, Color.WHITE, true);
         name.setShadowLayer(look.dp(6), 0, look.dp(2), Color.argb(160, 40, 10, 0));
         title.addView(name);
-        TextView below = look.label("Next Encounter sur ton téléphone", 16, Look.PALE, true);
+        TextView below = look.label("Next Encounter", 16, Look.PALE, true);
         below.setShadowLayer(look.dp(4), 0, look.dp(1), Color.argb(200, 40, 10, 0));
         title.addView(below);
 
