@@ -18,9 +18,9 @@ import java.nio.charset.StandardCharsets;
 
 final class Cheats {
     private static final String[] NAMES = {"Vie infinie", "Munitions infinies", "Toutes les armes", "Tout débloquer",
-        "Choisir n'importe quel niveau", "Hauteur de saut", "Force des armes"};
+        "Choisir n'importe quel niveau", "Hauteur de saut", "Dégâts des armes"};
     private static final String[] NOTES = {null, null, null, "Niveaux cachés et galerie", "Dans le menu Solo du jeu", null, null};
-    private static final String[] SWITCH = {"Non", "Oui"}, JUMPS = {"Normale", "x1,5", "x2", "x3"}, FORCES = {"Normale", "x2", "x5", "x10"};
+    private static final String[] SWITCH = {"Non", "Oui"}, JUMPS = {"Normale", "x1,5", "x2", "x3"}, FORCES = {"Normaux", "x2", "x5", "x10"};
     private static final int JUMP = 5, FORCE = 6;
     private static final float[] BOOSTS = {1, 1.5f, 2, 3}, BLOWS = {1, 2, 5, 10};
 

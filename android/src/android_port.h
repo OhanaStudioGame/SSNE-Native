@@ -12,7 +12,7 @@ struct Touch {
     bool present = false;
 };
 
-enum Command { CMD_NONE, CMD_SAVE, CMD_LOAD, CMD_QUIT, CMD_PHOTO, CMD_PHOTO_END };
+enum Command { CMD_NONE, CMD_SAVE, CMD_LOAD, CMD_QUIT, CMD_PHOTO, CMD_PHOTO_END, CMD_COUNTER_ON, CMD_COUNTER_OFF };
 enum PhotoState { PHOTO_OFF, PHOTO_SAVING, PHOTO_ON, PHOTO_LOADING, PHOTO_REFUSED };
 // What a controller button does: PadMap.java's numbers.
 enum PadAction { PAD_NOTHING, PAD_DO_A, PAD_DO_B, PAD_DO_X, PAD_DO_Y, PAD_DO_Z, PAD_DO_START, PAD_DO_L, PAD_DO_R,

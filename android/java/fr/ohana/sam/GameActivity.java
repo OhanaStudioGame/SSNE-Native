@@ -10,7 +10,7 @@ import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
-    private static final int SAVE = 1, LOAD = 2, QUIT = 3, PHOTO = 4, PHOTO_END = 5;
+    private static final int SAVE = 1, LOAD = 2, QUIT = 3, PHOTO = 4, PHOTO_END = 5, COUNTER_ON = 6, COUNTER_OFF = 7;
 
     private TouchControls touch;
     private Gyro gyro;
@@ -76,16 +76,18 @@ public final class GameActivity extends SDLActivity {
         if (!ready || menu != null || photo != null || isFinishing()) return;
         touch.release();
         nativePaused(true);
+        boolean counter = TouchLayout.number(this, "counter", 1, 0, 1) != 0;
         menu = new AlertDialog.Builder(this).setTitle("Pause")
             .setItems(new String[] {"Reprendre", "Sauvegarde rapide", "Charger la sauvegarde rapide", "Triches", "Mode photo",
-                "Manette", "Placer les boutons", "Quitter le jeu"}, (dialog, choice) -> {
+                "Manette", "Placer les boutons", counter ? "Cacher le compteur FPS" : "Afficher le compteur FPS", "Quitter le jeu"}, (dialog, choice) -> {
                 if (choice == 1) nativeCommand(SAVE);
                 else if (choice == 2) nativeCommand(LOAD);
                 else if (choice == 3) cheats = true;
                 else if (choice == 4) takePhoto = true;
                 else if (choice == 5) startActivity(new android.content.Intent(this, PadActivity.class));
                 else if (choice == 6) startActivity(new android.content.Intent(this, ControlsActivity.class).putExtra(ControlsActivity.OVER_GAME, true));
-                else if (choice == 7) nativeCommand(QUIT);
+                else if (choice == 7) showCounter(!counter);
+                else if (choice == 8) nativeCommand(QUIT);
             }).create();
         menu.setOnDismissListener(dialog -> {
             menu = null;
@@ -96,6 +98,12 @@ public final class GameActivity extends SDLActivity {
             } else resumeGame();
         });
         menu.show();
+    }
+
+    private void showCounter(boolean on) {
+        nativeCommand(on ? COUNTER_ON : COUNTER_OFF);
+        try { MobileSettings.put(this, "counter", on ? "1" : "0"); }
+        catch (java.io.IOException error) { android.util.Log.e("OhanaSam", "Setting not saved", error); }
     }
 
     private void resumeGame() {

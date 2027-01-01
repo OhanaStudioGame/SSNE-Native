@@ -1898,6 +1898,8 @@ int main(int argc, char** argv) {
         case android_port::CMD_QUIT: quit = true; break;
         case android_port::CMD_PHOTO: photo_start(); break;
         case android_port::CMD_PHOTO_END: photo_end(); break;
+        case android_port::CMD_COUNTER_ON: g_set.top_bar = 1; break;
+        case android_port::CMD_COUNTER_OFF: g_set.top_bar = 0; break;
         default: break;
         }
 #endif
