@@ -198,6 +198,7 @@ double shown_height(SDL_Window* win) {
 // Native resolution (scale = -1): the image rendered at exactly the size it's shown (twice that with supersampling).
 #ifdef __ANDROID__
 ImFont* g_counter_font = nullptr;
+float g_photo_fov = 63;  // photo mode's zoom
 int g_lines = 0;  // a fixed picture height between two whole scales
 #endif
 int native_height(SDL_Window* win) {
@@ -343,6 +344,11 @@ void update_auto_scale(SDL_Window* win) {
         }
     }
 #ifdef __ANDROID__
+    if (ssne::photo_active()) {  // nothing moves: as sharp as the screen
+        const int lines = std::max(448, int(shown_height(win)));
+        if (ssne::gpu_renderer_native() != lines) ssne::gpu_renderer_set_native(lines);
+        return;
+    }
     if (g_set.scale == 0) {
         update_phone_scale(g_auto.gpu_ms);
         const int lines = phone_lines(win);
@@ -750,7 +756,50 @@ struct PlayerInput {
 };
 
 // A controller's part of its player's input.
+#ifdef __ANDROID__
+// The app's table: what each button of a controller does (android_port::PadAction).
+int pad_action(int action) {
+    static const int kTargets[] = {-1, port::ACT_A, port::ACT_B, port::ACT_X, port::ACT_Y, port::ACT_Z, port::ACT_START,
+                                   port::ACT_L, port::ACT_R, port::ACT_DPAD_UP, port::ACT_DPAD_DOWN, port::ACT_DPAD_LEFT,
+                                   port::ACT_DPAD_RIGHT, -1};
+    if (action >= android_port::PAD_WEAPON1 && action < android_port::PAD_WEAPON1 + 9) return port::ACT_WEAPON1 + action - android_port::PAD_WEAPON1;
+    return action >= 0 && action < int(std::size(kTargets)) ? kTargets[action] : -1;
+}
+const port::Bind kPadButtons[android_port::kPadButtons] = {
+    port::Bind::button(SDL_CONTROLLER_BUTTON_A), port::Bind::button(SDL_CONTROLLER_BUTTON_B),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_X), port::Bind::button(SDL_CONTROLLER_BUTTON_Y),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_LEFTSHOULDER), port::Bind::button(SDL_CONTROLLER_BUTTON_RIGHTSHOULDER),
+    port::Bind::axis(SDL_CONTROLLER_AXIS_TRIGGERLEFT), port::Bind::axis(SDL_CONTROLLER_AXIS_TRIGGERRIGHT),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_LEFTSTICK), port::Bind::button(SDL_CONTROLLER_BUTTON_RIGHTSTICK),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_BACK), port::Bind::button(SDL_CONTROLLER_BUTTON_START),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_DPAD_UP), port::Bind::button(SDL_CONTROLLER_BUTTON_DPAD_DOWN),
+    port::Bind::button(SDL_CONTROLLER_BUTTON_DPAD_LEFT), port::Bind::button(SDL_CONTROLLER_BUTTON_DPAD_RIGHT)};
+// The on-screen button pictures follow g_set.pad: the first button of each action.
+void follow_pad_map() {
+    for (auto& b : g_set.pad) b = port::Bind{};
+    for (int i = 0; i < android_port::kPadButtons; i++) {
+        const int a = pad_action(android_port::pad_map(i));
+        if (a >= 0 && g_set.pad[a].type == port::Bind::NONE) g_set.pad[a] = kPadButtons[i];
+    }
+}
+#endif
+
 void pad_input(SDL_GameController* c, PlayerInput& in, bool control, bool held_jump) {
+#ifdef __ANDROID__
+    for (int i = 0; i < android_port::kPadButtons; i++) {
+        int target = pad_action(android_port::pad_map(i));
+        if (target < 0) continue;
+        const port::Bind& b = kPadButtons[i];
+        const bool button = b.type == port::Bind::PAD_BUTTON;
+        const float v = button ? (SDL_GameControllerGetButton(c, SDL_GameControllerButton(b.code)) ? 1.f : 0.f)
+                               : std::max(0.f, SDL_GameControllerGetAxis(c, SDL_GameControllerAxis(b.code)) / 32767.f);
+        if (target == port::ACT_L && button) {
+            if (held_jump) continue;
+            if (!control) target = port::ACT_A;
+        }
+        in.act[target] = std::max(in.act[target], v);
+    }
+#else
     for (int a = port::kFirstButtonAction; a < port::ACT_COUNT; a++) {
         const port::Bind& b = g_set.pad[a];
         float v = 0;
@@ -763,6 +812,7 @@ void pad_input(SDL_GameController* c, PlayerInput& in, bool control, bool held_j
         }
         in.act[target] = std::max(in.act[target], v);
     }
+#endif
     auto ax = [c](SDL_GameControllerAxis a) { return SDL_GameControllerGetAxis(c, a) / 32767.f; };
     float mx = ax(SDL_CONTROLLER_AXIS_LEFTX), my = -ax(SDL_CONTROLLER_AXIS_LEFTY);
     float rx = ax(SDL_CONTROLLER_AXIS_RIGHTX), ry = -ax(SDL_CONTROLLER_AXIS_RIGHTY);
@@ -912,7 +962,8 @@ void update_input(float dt) {
         kbm.ly += touch.ly;
         if (touch.dx != 0 || touch.dy != 0) {
             if (ssne::mouse_aim_active()) {
-                ssne::mouse_aim_add(double(touch.dx) * 3.2, double(-touch.dy) * 2.4);
+                const double slow = ssne::photo_active() ? g_photo_fov / 63.0 : 1;
+                ssne::mouse_aim_add(double(touch.dx) * 3.2 * slow, double(-touch.dy) * 2.4 * slow);
             } else {
                 const float k = 30.f / std::max(dt * 60.f, 0.25f);
                 kbm.cx += std::clamp(touch.dx * k, -1.f, 1.f);
@@ -949,6 +1000,27 @@ void update_input(float dt) {
     g_mouse_dx = g_mouse_dy = 0;
     for (int p = 0; p < 4; p++) {
         ssne::PadState ps = to_pad(players[p]);
+#ifdef __ANDROID__
+        if (p == 0 && ssne::photo_active()) {  // the left stick flies, the rest is the camera's
+            const ssne::PadState still;
+            const float slow = g_photo_fov / 63.f;
+            float rise = 0, zoom = 0;
+            android_port::photo_hold(rise, zoom);
+            for (SDL_GameController* c : g_pads) {
+                if (!c) continue;
+                rise += (SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERRIGHT) - SDL_GameControllerGetAxis(c, SDL_CONTROLLER_AXIS_TRIGGERLEFT)) / 32767.f;
+                zoom += SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) - SDL_GameControllerGetButton(c, SDL_CONTROLLER_BUTTON_LEFTSHOULDER);
+            }
+            ssne::photo_rise(rise);
+            g_photo_fov = std::clamp(g_photo_fov * std::exp(-std::clamp(zoom, -1.f, 1.f) * dt), 30.f, 100.f);
+            ssne::set_fov(g_photo_fov);
+            ssne::mouse_aim_add(players[0].cx * 1.9 * dt * slow, players[0].cy * 1.3 * dt * slow);
+            ps.buttons = 0;
+            ps.trigger_l = ps.trigger_r = 0;
+            ps.cstick_x = still.cstick_x;
+            ps.cstick_y = still.cstick_y;
+        }
+#endif
         if (p == 0) apply_autopress(ps);
         // Flying (cheat): the game's debug flight goes down with L (jump) and up with R (fire); swapped, so jump
         // flies up and fire down (cheats are single player only: port 0).
@@ -1164,9 +1236,52 @@ void save_thumbnail(int slot) {
     SDL_FreeSurface(sf);
 }
 
+#ifdef __ANDROID__
+// Photo mode: a state is saved first and loaded at the end, so the camera's flight leaves no trace in the game.
+uint32_t g_photo_lost = 0;  // since when the player isn't in control (the flight set something off)
+void photo_start() {
+    if (android_port::photo_state() != android_port::PHOTO_OFF && android_port::photo_state() != android_port::PHOTO_REFUSED) return;
+    if (!ssne::photo_possible() || ssne::savestate_pending()) { android_port::set_photo_state(android_port::PHOTO_REFUSED); return; }
+    android_port::set_photo_state(android_port::PHOTO_SAVING);
+    ssne::savestate_request(true, g_states_dir + "photo.state");
+}
+void photo_end() {
+    if (android_port::photo_state() != android_port::PHOTO_ON) return;
+    ssne::set_photo(false);
+    ssne::set_fov(float(g_set.fov));
+    android_port::set_photo_state(android_port::PHOTO_LOADING);
+    ssne::savestate_request(false, g_states_dir + "photo.state");
+}
+bool photo_result(const ssne::SavestateResult& res) {
+    const auto state = android_port::photo_state();
+    if (state == android_port::PHOTO_SAVING) {
+        log_line("[app] photo mode: " + res.message);
+        g_photo_fov = float(g_set.fov);
+        g_photo_lost = 0;
+        if (res.ok) ssne::set_photo(true);
+        android_port::set_photo_state(res.ok ? android_port::PHOTO_ON : android_port::PHOTO_REFUSED);
+        return true;
+    }
+    if (state == android_port::PHOTO_LOADING) {
+        log_line("[app] photo mode left: " + res.message);
+        android_port::set_photo_state(android_port::PHOTO_OFF);
+        return true;
+    }
+    return false;
+}
+void photo_watch() {
+    if (android_port::photo_state() != android_port::PHOTO_ON || ssne::paused() || ssne::player_control_active()) { g_photo_lost = 0; return; }
+    if (!g_photo_lost) g_photo_lost = SDL_GetTicks();
+    else if (SDL_GetTicks() - g_photo_lost > 1500) photo_end();
+}
+#endif
+
 void handle_state_result() {
     ssne::SavestateResult res;
     if (!ssne::savestate_take_result(res)) return;
+#ifdef __ANDROID__
+    if (photo_result(res)) return;
+#endif
     toast("Slot " + std::to_string(g_state_slot_busy) + ": " + res.message);
     if (res.save && res.ok) save_thumbnail(g_state_slot_busy);
 }
@@ -1244,7 +1359,8 @@ void draw_overlay(const std::string& data_dir, float dt) {
     }
 
 #ifdef __ANDROID__
-    if (g_set.top_bar == 1) {  // large, clear of the rounded corner and the camera hole
+    if (ssne::photo_active()) {
+    } else if (g_set.top_bar == 1) {  // large, clear of the rounded corner and the camera hole
         const float unit = ImGui::GetMainViewport()->Size.y / 100.f, size = unit * 7;
         ImFont* font = g_counter_font ? g_counter_font : ImGui::GetFont();
         char text[32];
@@ -1356,6 +1472,7 @@ void apply_split(SDL_Window* win) {
 }
 
 void apply_settings(SDL_Window* win) {
+#ifndef __ANDROID__  // the app sets them
     {
         ssne::Cheats c;
         c.invulnerable = g_set.cheat_invulnerable;
@@ -1368,6 +1485,7 @@ void apply_settings(SDL_Window* win) {
         c.damage = g_set.cheat_damage / 100.0f;
         ssne::set_cheats(c);
     }
+#endif
     ssne::set_widescreen(aspect_factor(win));
     apply_split(win);
     update_ports();
@@ -1778,12 +1896,18 @@ int main(int argc, char** argv) {
         case android_port::CMD_SAVE: request_state(true, g_set.state_slot); break;
         case android_port::CMD_LOAD: request_state(false, g_set.state_slot); break;
         case android_port::CMD_QUIT: quit = true; break;
+        case android_port::CMD_PHOTO: photo_start(); break;
+        case android_port::CMD_PHOTO_END: photo_end(); break;
         default: break;
         }
 #endif
         // A save / load requested from the menu needs the game to reach its next frame: don't hold it meanwhile.
         ssne::set_paused((port::menu_open() && g_set.pause_in_menu && !ssne::savestate_pending()) || background);
         handle_state_result();
+#ifdef __ANDROID__
+        photo_watch();
+        if (android_port::take_pad_change()) follow_pad_map();
+#endif
         if (background) SDL_Delay(15);  // nothing to show: keep the CPU/GPU mostly idle
         update_prompts();
         g_heartbeat++;

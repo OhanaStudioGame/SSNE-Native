@@ -36,7 +36,7 @@ import java.nio.charset.StandardCharsets;
 public final class LauncherActivity extends Activity {
     static { System.loadLibrary("main"); }
 
-    private static final int PICK_DISC = 1, PICK_CODE = 2, PICK_PICTURE = 3;
+    private static final int PICK_DISC = 1, PICK_CODE = 2, PICK_PICTURE = 3, SAVE_COPY = 4, LOAD_COPY = 5;
     static final String[] SCALES = {"0", "1", "2", "2.5", "3", "4"};
     private static final String[] PICTURES = {"Automatique", "Économe (x1)", "Nette (x2)", "Plus nette (x2,5)", "Très nette (x3)", "Maximum (x4)"};
     private static final String[] EDGES = {"Non", "Légers", "Nets (x2)", "Très nets (x4)"};
@@ -150,10 +150,98 @@ public final class LauncherActivity extends Activity {
         panel.addView(line(option("Image", "picture", formerScale(this), PICTURES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
         panel.addView(line(option("Vibrations", "vibration", 2, Vibration.LEVELS),
             look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
-        panel.addView(line(option("Bords lisses", "smooth", 1, EDGES),
-            look.button("Fond d'écran", 15, Color.WHITE, Look.CARD, view -> chooseWallpaper())), look.row(8));
+        TextView[] cheats = new TextView[1];
+        cheats[0] = look.button("Triches\n" + Cheats.summary(this), 15, Color.WHITE, Look.CARD,
+            view -> Cheats.show(this, () -> cheats[0].setText("Triches\n" + Cheats.summary(this))));
+        panel.addView(line(option("Bords lisses", "smooth", 1, EDGES), cheats[0]), look.row(8));
+        panel.addView(line(look.button("Manette", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, PadActivity.class))),
+            look.button("Copie de sauvegarde", 15, Color.WHITE, Look.CARD, view -> showSaves())), look.row(8));
         panel.addView(line(option("Compteur FPS", "counter", 1, new String[] {"Caché", "Affiché"}),
-            look.button("Journal", 15, Look.PALE, Look.CARD, view -> showJournal())), look.row(8));
+            look.button("Fond d'écran", 15, Color.WHITE, Look.CARD, view -> chooseWallpaper())), look.row(8));
+        panel.addView(look.button("Journal", 15, Look.PALE, Look.CARD, view -> showJournal()), look.row(8));
+    }
+
+    private void tell(String title, String text) {
+        new AlertDialog.Builder(this).setTitle(title).setMessage(text).setPositiveButton("D'accord", null).show();
+    }
+
+    private int gameProcess() {
+        java.util.List<android.app.ActivityManager.RunningAppProcessInfo> list = getSystemService(android.app.ActivityManager.class).getRunningAppProcesses();
+        if (list != null) for (android.app.ActivityManager.RunningAppProcessInfo info : list)
+            if (info.processName.equals(getPackageName() + ":game")) return info.pid;
+        return 0;
+    }
+
+    private void withGameClosed(Runnable action) {
+        if (gameProcess() == 0) { action.run(); return; }
+        new AlertDialog.Builder(this).setTitle("Le jeu est encore ouvert")
+            .setMessage("Il faut le fermer d'abord. Ce que tu n'as pas sauvegardé dans le jeu sera perdu.")
+            .setPositiveButton("Fermer le jeu", (view, which) -> {
+                int process = gameProcess();
+                if (process != 0) android.os.Process.killProcess(process);
+                new android.os.Handler(getMainLooper()).postDelayed(() -> { if (!isDestroyed()) action.run(); }, 600);
+            }).setNegativeButton("Annuler", null).show();
+    }
+
+    private void showSaves() {
+        new AlertDialog.Builder(this).setTitle("Copie de sauvegarde")
+            .setItems(new String[] {"Copier ma sauvegarde dans un fichier", "Remettre une sauvegarde depuis un fichier",
+                "Revenir à une copie automatique"}, (dialog, choice) -> {
+                if (choice == 0) saveCopy();
+                else if (choice == 1) withGameClosed(() -> pick(LOAD_COPY));
+                else showCopies();
+            }).setNegativeButton("Fermer", null).show();
+    }
+
+    private void saveCopy() {
+        if (!SaveFiles.exists(getFilesDir())) {
+            tell("Aucune sauvegarde", "Joue et sauvegarde une première fois dans le jeu.");
+            return;
+        }
+        String day = new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(new java.util.Date());
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("application/octet-stream")
+            .putExtra(Intent.EXTRA_TITLE, "ohana-sam-sauvegarde-" + day + ".raw"), SAVE_COPY);
+    }
+
+    private void writeCopy(Uri uri) {
+        try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+            if (output == null) throw new IOException("open");
+            SaveFiles.export(getFilesDir(), output);
+        } catch (IOException | RuntimeException error) {
+            android.util.Log.e("OhanaSam", "Save not exported", error);
+            tell("La copie a échoué", "Essaie dans un autre dossier.");
+            return;
+        }
+        tell("Sauvegarde copiée", "Garde bien ce fichier. Tu pourras la remettre ici, même après une réinstallation.");
+    }
+
+    private void readCopy(InputStream source) {
+        try (InputStream input = source) {
+            if (input == null) throw new IOException("open");
+            SaveFiles.restore(getFilesDir(), input);
+        } catch (SaveFiles.NotSaveException error) {
+            tell("Ce n'est pas une sauvegarde du jeu", "Ta partie actuelle n'a pas changé.");
+            return;
+        } catch (IOException | RuntimeException error) {
+            android.util.Log.e("OhanaSam", "Save not restored", error);
+            tell("Je n'arrive pas à lire ce fichier", "Ta partie actuelle n'a pas changé.");
+            return;
+        }
+        tell("Sauvegarde remise", "Tu peux jouer. Celle d'avant est gardée dans les copies automatiques.");
+    }
+
+    private void showCopies() {
+        File[] copies = SaveFiles.copies(getFilesDir());
+        if (copies.length == 0) {
+            tell("Aucune copie pour l'instant", "L'appli en fait une toute seule au lancement du jeu, dès que ta sauvegarde a changé.");
+            return;
+        }
+        String[] names = new String[copies.length];
+        for (int i = 0; i < names.length; ++i) names[i] = SaveFiles.when(copies[i]);
+        new AlertDialog.Builder(this).setTitle("Quelle copie remettre ?").setItems(names, (dialog, choice) -> withGameClosed(() -> {
+            try { readCopy(new java.io.FileInputStream(copies[choice])); }
+            catch (IOException error) { tell("Cette copie n'existe plus", "Ta partie actuelle n'a pas changé."); }
+        })).setNegativeButton("Annuler", null).show();
     }
 
     private LinearLayout line(View left, View right) {
@@ -247,6 +335,12 @@ public final class LauncherActivity extends Activity {
         if (result != RESULT_OK || data == null || data.getData() == null || !busy.isEmpty()) return;
         Uri uri = data.getData();
         if (request == PICK_PICTURE) { importWallpaper(uri); return; }
+        if (request == SAVE_COPY) { writeCopy(uri); return; }
+        if (request == LOAD_COPY) {
+            try { readCopy(getContentResolver().openInputStream(uri)); }
+            catch (IOException | RuntimeException error) { tell("Je n'arrive pas à lire ce fichier", "Ta partie actuelle n'a pas changé."); }
+            return;
+        }
         Context context = getApplicationContext();
         busy = "Copie en cours\u2026";
         new Thread(() -> {

@@ -91,11 +91,18 @@ double game_time();               // seconds of frame time the game has advanced
 // in single player only (not in co-op or the versus modes). Save states keep the game's values.
 struct Cheats {
     bool invulnerable = false, infinite_ammo = false, all_weapons = false, unlock_all = false, fly = false;
+    bool any_level = false;  // the level choice offers every level
     float speed = 1, jump = 1, damage = 1;  // movement speed, jump height and weapon damage factors
 };
 void set_cheats(const Cheats& c);
 bool cheats_available();  // the game's cheat code was found (USA Rev 1)
 bool cheats_active();     // a cheat is in effect right now
+// Photo mode (single player, on foot): time stands still, Sam flies as the camera, his weapon and the HUD are hidden.
+// The port saves a state before and loads it after: whatever happened meanwhile is undone.
+bool photo_possible();
+void set_photo(bool on);
+bool photo_active();
+void photo_rise(float rise);  // up / down, -1..1
 bool cheat_flying();      // flying: the game flies down with L (jump) and up with R (fire)
 
 } // namespace ssne

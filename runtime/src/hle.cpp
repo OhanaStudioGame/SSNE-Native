@@ -297,6 +297,7 @@ void hle_MTXPerspective(PPCContext& ctx) {
     float tmp = one / (f - n);
     float r[16] = {cot / aspect, zero, zero, zero,  zero, cot, zero, zero,
                    zero, zero, -n * tmp, -(f * n) * tmp,  zero, zero, mone, zero};
+    if (ctx.lr == g_ver->weapon_lr && photo_active()) r[0] = r[5] = 1e-6f;  // the weapon shrinks to nothing
     for (int i = 0; i < 16; i++) put_f(m + i * 4, r[i]);
 }
 
@@ -486,6 +487,11 @@ void weapon_keys(PPCContext& ctx, uint32_t player, int port) {
     }
 }
 
+// ---- photo mode: the world stands still (hle_frame_time) while Sam flies, unseen, as the camera (see cheats_frame).
+std::atomic<bool> g_photo{false};
+std::atomic<float> g_photo_rise{0};  // up / down, -1..1
+constexpr float kPhotoPace = 0.08f;  // the game's debug flight covers two units a frame: slower here
+
 uint32_t g_port_player[4] = {};  // the player each controller port played in its last update (cheats)
 int64_t g_port_player_ms[4] = {};
 
@@ -508,10 +514,18 @@ void hle_player_update(PPCContext& ctx) {
         g_switch_boost[port]--;
         if (acc + dt < 2 * step) { acc = 2 * step - dt; mem_write32(player + 0x140, f2u(acc)); }
     }
+    const uint32_t dt_addr = ctx.r[13] + 0xFFFF85F8u;
+    const bool photo = valid && g_photo.load();
+    if (photo) {
+        mem_write32(dt_addr, f2u(kPhotoPace / 60));
+        if (mem_read32(player + 0x35C) == 1)
+            mem_write32(player + 0x24, f2u(u2f(mem_read32(player + 0x24)) + g_photo_rise.load() * 2 * kPhotoPace));
+    }
     PPCFunc* slot = ssne_hook_slot(g_ver->player_update);
     *slot = nullptr;
     g_orig_player_update(ctx);
     *slot = &hle_player_update;
+    if (photo) mem_write32(dt_addr, f2u(dt));
     if (!valid) return;
     bool stepped = mem_read32(player + 0x140) != f2u(acc + dt);
     if (stepped) g_jump_latched_ms[port] = -1;
@@ -912,26 +926,37 @@ void install_split_choice() {
 // on a busy machine; menus keep their own timing); game_time() adds up the frame times the game was given. The
 // controllers are still read per host retrace, so a short press (the weapon keys' X tap) can be missed at low N.
 const uint32_t kFrameTimeSig[6] = {0x9421FFD8u, 0x7C0802A6u, 0x9001002Cu, 0x480641FDu, 0x812D9538u, 0x7C601B78u};
-constexpr uint32_t kFrameTime = 0x8015544C;
+uint32_t g_frame_time_addr = 0;  // USA 8015544C, Europe 80155404
 PPCFunc g_orig_frame_time = nullptr;
 double g_fixed_dt = 0;
 std::atomic<double> g_game_time{0};
 
 void hle_frame_time(PPCContext& ctx) {
-    PPCFunc* slot = ssne_hook_slot(kFrameTime);
+    PPCFunc* slot = ssne_hook_slot(g_frame_time_addr);
     *slot = nullptr;
     g_orig_frame_time(ctx);
     *slot = &hle_frame_time;
     if (g_fixed_dt > 0 && player_control_active()) ctx.ps0[1] = ctx.ps1[1] = g_fixed_dt;  // gameplay only
+    if (g_photo.load()) ctx.ps0[1] = ctx.ps1[1] = 1e-5;  // not 0: nothing may divide by it
     g_game_time = g_game_time.load() + ctx.ps0[1];
 }
 
 void install_frame_time() {
-    const SSNEFuncEntry* f = ssne_find_func(kFrameTime);
-    if (!f || !code_matches(kFrameTime, kFrameTimeSig)) return;
-    if (const char* e = getenv("SSNE_FIXED_FPS")) g_fixed_dt = atof(e) > 0 ? 1.0 / atof(e) : 0;
-    g_orig_frame_time = f->func;
-    ssne_install_hook(kFrameTime, hle_frame_time);
+    for (uint32_t addr : {0x8015544Cu, 0x80155404u}) {
+        bool ok = true;  // the call's target and the r13 displacement differ between the versions
+        for (int k = 0; k < 6; k++) {
+            const uint32_t mask = k == 3 ? 0xFC000003u : k == 4 ? 0xFFFF0000u : 0xFFFFFFFFu;
+            ok &= (mem_read32(addr + uint32_t(k) * 4) & mask) == (kFrameTimeSig[k] & mask);
+        }
+        const SSNEFuncEntry* f = ok ? ssne_find_func(addr) : nullptr;
+        if (!f) continue;
+        if (const char* e = getenv("SSNE_FIXED_FPS")) g_fixed_dt = atof(e) > 0 ? 1.0 / atof(e) : 0;
+        g_frame_time_addr = addr;
+        g_orig_frame_time = f->func;
+        ssne_install_hook(addr, hle_frame_time);
+        return;
+    }
+    fprintf(stdout, "[ssne] frame time not found (different game build?)\n");
 }
 
 // ---- cheats (issue #19, F12 > Cheats). The game has its own debug cheats (base.cfg Cheats.GiveInvulnerability,
@@ -957,8 +982,13 @@ const uint32_t kPlayerCheatsSig[6] = {0x9421FFE8u, 0x7C0802A6u, 0xBFA1000Cu, 0x9
 const uint32_t kDamageSig[6] = {0x9421FF80u, 0x7C0802A6u, 0xDBC10070u, 0xDBE10078u, 0xBF210054u, 0x90010084u};
 constexpr uint32_t kCheatSetter = 0x800B6660, kUnlocked = 0x800C32F8, kPlayerCheats = 0x800B2418;
 constexpr uint32_t kDamage = 0x800B366C;
-constexpr uint32_t kCheatGlobals[3] = {0x802DA284, 0x802DA288, 0x802DA280};  // invulnerable, infinite ammo, all weapons
-constexpr uint32_t kGameMode = 0x802DB1BC;
+// The level choice offers the levels up to the one after the last finished: 800C28DC returns their number, or 500 with the
+// game's own PuzzleConfig.AllowLevelCheat.
+const uint32_t kLevelsOpenSig[6] = {0x9421FFE8u, 0x7C0802A6u, 0xBFA1000Cu, 0x9001001Cu, 0x3C60802Bu, 0x3BA00000u};
+constexpr uint32_t kLevelsOpen = 0x800C28DC;
+// invulnerable, infinite ammo, all weapons (USA 802DA284, 802DA288, 802DA280) and the game mode (USA 802DB1BC): r13 is set
+// at 80003110, the displacements are those of the setters' own instructions.
+uint32_t kCheatGlobals[3] = {}, kGameMode = 0;
 // GroundMovementSpeed, AirMovementSpeed, SkatesMovementSpeed (speed); MinJumpHeight, MaxJumpHeight (jump)
 struct ScaledSetting { uint32_t offset; float stock, written; bool jump; };
 ScaledSetting g_scaled_settings[5] = {{0x1E0, 275, 275, false}, {0x1F0, 20, 20, false}, {0x1E8, 70, 70, false},
@@ -988,7 +1018,7 @@ bool cheat_mode_allowed() { return mem_read32(kGameMode) == 0; }  // single play
 // Sets the cheats in effect (lift = false) or gives the game back its own values (lift = true). Game thread.
 void cheats_frame(bool lift) {
     if (!g_cheats_ok.load()) return;
-    uint32_t bits = g_cheat_bits.load();
+    uint32_t bits = g_cheat_bits.load() | (g_photo.load() ? 17u : 0u);
     bool allowed = !lift && cheat_mode_allowed();
     for (int i = 0; i < 3; i++) {
         bool want = allowed && (bits >> i & 1);
@@ -1037,7 +1067,10 @@ void cheats_frame(bool lift) {
             uint32_t n = mem_read32(player + st.offset);
             if (n < 0x80000000u || n >= 0x817FFFD0u) continue;
             float cur = u2f(mem_read32(n + 0x24));
-            if (cur != st.stock && cur != st.written) continue;  // not that setting
+            if (cur != st.stock && cur != st.written) {  // another version's value
+                if (!(cur > 0.01f && cur < 10000.0f)) continue;
+                st.stock = cur;
+            }
             st.written = st.stock * (st.jump ? jump : speed);
             put_f(n + 0x24, st.written);
         }
@@ -1111,7 +1144,7 @@ void hle_player_cheats(PPCContext& ctx) {
 }
 
 void hle_damage(PPCContext& ctx) {
-    if ((g_cheat_bits.load() & 1) && cheat_mode_allowed()) {
+    if (((g_cheat_bits.load() & 1) || g_photo.load()) && cheat_mode_allowed()) {
         ctx.ps0[1] = ctx.ps1[1] = u2f(mem_read32(ctx.r[3] + 0xCC));
         return;
     }
@@ -1121,11 +1154,39 @@ void hle_damage(PPCContext& ctx) {
     *slot = &hle_damage;
 }
 
+PPCFunc g_orig_levels_open = nullptr;
+void hle_levels_open(PPCContext& ctx) {
+    PPCFunc* slot = ssne_hook_slot(kLevelsOpen);
+    *slot = nullptr;
+    g_orig_levels_open(ctx);
+    *slot = &hle_levels_open;
+    if (g_cheat_bits.load() & 32) ctx.r[3] = 500;
+}
+
+bool find_cheat_globals() {
+    const uint32_t lis = mem_read32(0x80003110), ori = mem_read32(0x80003114);
+    if ((lis & 0xFFFF0000u) != 0x3DA00000u || (ori & 0xFFFF0000u) != 0x61AD0000u) return false;
+    const uint32_t r13 = (lis & 0xFFFFu) << 16 | (ori & 0xFFFFu);
+    const uint32_t code[4] = {kCheatSetter + 0x30, kCheatSetter + 0x64, kCheatSetter + 0x14, kCheatSetter};
+    const uint32_t want[4] = {0x906D0000u, 0x93AD0000u, 0x906D0000u, 0x812D0000u};
+    uint32_t found[4];
+    for (int i = 0; i < 4; i++) {
+        const uint32_t insn = mem_read32(code[i]);
+        if ((insn & 0xFFFF0000u) != want[i]) return false;
+        found[i] = r13 + uint32_t(int32_t(int16_t(insn & 0xFFFFu)));
+    }
+    for (int i = 0; i < 3; i++) kCheatGlobals[i] = found[i];
+    kGameMode = found[3];
+    return true;
+}
+
 void install_cheats() {
     const SSNEFuncEntry* ul = ssne_find_func(kUnlocked);
     const SSNEFuncEntry* pc = ssne_find_func(kPlayerCheats);
     const SSNEFuncEntry* dm = ssne_find_func(kDamage);
-    if (!ul || !pc || !dm || !code_matches(kCheatSetter, kCheatSetterSig) || !code_matches(kUnlocked, kUnlockedSig) ||
+    bool setter = true;
+    for (int k = 1; k < 6; k++) setter &= mem_read32(kCheatSetter + uint32_t(k) * 4) == kCheatSetterSig[k];
+    if (!ul || !pc || !dm || !setter || !find_cheat_globals() || !code_matches(kUnlocked, kUnlockedSig) ||
         !code_matches(kPlayerCheats, kPlayerCheatsSig) || !code_matches(kDamage, kDamageSig)) {
         fprintf(stdout, "[ssne] cheats: the game's cheat switches not found (different game build?)\n");
         return;
@@ -1136,6 +1197,12 @@ void install_cheats() {
     ssne_install_hook(kPlayerCheats, hle_player_cheats);
     g_orig_damage = dm->func;
     ssne_install_hook(kDamage, hle_damage);
+    const SSNEFuncEntry* lv = ssne_find_func(kLevelsOpen);
+    if (lv && code_matches(kLevelsOpen, kLevelsOpenSig)) {
+        g_orig_levels_open = lv->func;
+        ssne_install_hook(kLevelsOpen, hle_levels_open);
+    } else fprintf(stdout, "[ssne] level choice not found (different game build?)\n");
+    fprintf(stdout, "[ssne] cheats: switches at %08X, game mode at %08X\n", kCheatGlobals[2], kGameMode);
     g_cheats_ok = true;
 }
 
@@ -1253,12 +1320,18 @@ void install_sdk_hooks() {
 
 void set_cheats(const Cheats& c) {
     g_cheat_bits = uint32_t(c.invulnerable) | uint32_t(c.infinite_ammo) << 1 | uint32_t(c.all_weapons) << 2 |
-                   uint32_t(c.unlock_all) << 3 | uint32_t(c.fly) << 4;
+                   uint32_t(c.unlock_all) << 3 | uint32_t(c.fly) << 4 | uint32_t(c.any_level) << 5;
     g_cheat_speed = std::clamp(c.speed, 0.5f, 3.0f);
     g_cheat_jump = std::clamp(c.jump, 0.5f, 5.0f);
     g_cheat_damage = std::clamp(c.damage, 1.0f, 100.0f);
 }
 bool cheats_available() { return g_cheats_ok.load(); }
+bool photo_possible() {
+    return g_cheats_ok.load() && g_frame_time_addr && mouse_aim_active() && !in_vehicle() && cheat_mode_allowed();
+}
+void set_photo(bool on) { g_photo_rise = 0; g_photo = on; }
+bool photo_active() { return g_photo.load(); }
+void photo_rise(float rise) { g_photo_rise = std::clamp(rise, -1.0f, 1.0f); }
 bool cheats_active() { return g_cheats_on.load(); }
 bool cheat_flying() { return g_flying.load(); }
 

@@ -10,14 +10,16 @@ import java.io.File;
 import org.libsdl.app.SDLActivity;
 
 public final class GameActivity extends SDLActivity {
-    private static final int SAVE = 1, LOAD = 2, QUIT = 3;
+    private static final int SAVE = 1, LOAD = 2, QUIT = 3, PHOTO = 4, PHOTO_END = 5;
 
     private TouchControls touch;
     private Gyro gyro;
     private Vibration vibration;
     private Look look;
     private AlertDialog menu;
-    private boolean ready, away;
+    private PadMap pad;
+    private PhotoMode photo;
+    private boolean ready, away, cheats, takePhoto;
 
     static native void nativeTouch(boolean present, int buttons, float x, float y);
     static native void nativeLook(float dx, float dy);
@@ -25,6 +27,9 @@ public final class GameActivity extends SDLActivity {
     static native boolean nativeMotor();
     static native void nativeCommand(int command);
     static native void nativePaused(boolean paused);
+    private static native void nativePad(int[] actions);
+    static void nativeStartPhoto() { nativeCommand(PHOTO); }
+    static void nativeEndPhoto() { nativeCommand(PHOTO_END); }
 
     @Override protected String[] getLibraries() { return new String[] {"main"}; }
     @Override protected String[] getArguments() {
@@ -40,12 +45,15 @@ public final class GameActivity extends SDLActivity {
             android.system.Os.setenv("TMPDIR", getCacheDir().getPath(), true);
         } catch (android.system.ErrnoException error) { android.util.Log.w("OhanaSam", "environment", error); }
         new File(getFilesDir(), "saves").mkdirs();
+        try { SaveFiles.keep(getFilesDir()); }
+        catch (java.io.IOException error) { android.util.Log.e("OhanaSam", "Save not copied", error); }
         super.onCreate(state);
         look = new Look(this);
         look.edges();
         calmDisplay();
         if (mBrokenLibraries) return;
         ready = true;
+        Cheats.apply(this);
         touch = new TouchControls(this, this::openMenu);
         addContentView(touch, new ViewGroup.LayoutParams(-1, -1));
         gyro = new Gyro(this);
@@ -65,28 +73,49 @@ public final class GameActivity extends SDLActivity {
     }
 
     private void openMenu() {
-        if (!ready || menu != null || isFinishing()) return;
+        if (!ready || menu != null || photo != null || isFinishing()) return;
         touch.release();
         nativePaused(true);
         menu = new AlertDialog.Builder(this).setTitle("Pause")
-            .setItems(new String[] {"Reprendre", "Sauvegarde rapide", "Charger la sauvegarde rapide",
-                "Placer les boutons", "Quitter le jeu"}, (dialog, choice) -> {
+            .setItems(new String[] {"Reprendre", "Sauvegarde rapide", "Charger la sauvegarde rapide", "Triches", "Mode photo",
+                "Manette", "Placer les boutons", "Quitter le jeu"}, (dialog, choice) -> {
                 if (choice == 1) nativeCommand(SAVE);
                 else if (choice == 2) nativeCommand(LOAD);
-                else if (choice == 3) startActivity(new android.content.Intent(this, ControlsActivity.class).putExtra(ControlsActivity.OVER_GAME, true));
-                else if (choice == 4) nativeCommand(QUIT);
+                else if (choice == 3) cheats = true;
+                else if (choice == 4) takePhoto = true;
+                else if (choice == 5) startActivity(new android.content.Intent(this, PadActivity.class));
+                else if (choice == 6) startActivity(new android.content.Intent(this, ControlsActivity.class).putExtra(ControlsActivity.OVER_GAME, true));
+                else if (choice == 7) nativeCommand(QUIT);
             }).create();
         menu.setOnDismissListener(dialog -> {
             menu = null;
-            if (!away) nativePaused(false);
-            look.immersive();
+            if (cheats) {
+                cheats = false;
+                menu = Cheats.show(this, () -> Cheats.apply(this));
+                menu.setOnDismissListener(done -> resumeGame());
+            } else resumeGame();
         });
         menu.show();
     }
 
+    private void resumeGame() {
+        menu = null;
+        if (!away) nativePaused(false);
+        look.immersive();
+        if (!takePhoto) return;
+        takePhoto = false;
+        touch.setVisibility(android.view.View.INVISIBLE);
+        photo = new PhotoMode(this, (android.view.SurfaceView) mSurface, () -> {
+            photo = null;
+            touch.reload();
+        });
+    }
+
     @Override public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
-        if (key == KeyEvent.KEYCODE_BACK || key == KeyEvent.KEYCODE_BUTTON_SELECT) {
+        if (photo != null && photo.key(event)) return true;
+        int button = TouchControls.gamepad(event.getDevice()) ? PadMap.index(key) : -1;
+        if (key == KeyEvent.KEYCODE_BACK || button >= 0 && pad != null && pad.actions[button] == PadMap.MENU) {
             if (event.getAction() == KeyEvent.ACTION_UP) openMenu();
             return true;
         }
@@ -98,7 +127,9 @@ public final class GameActivity extends SDLActivity {
         away = false;
         if (!ready) return;
         if (menu == null) nativePaused(false);
-        touch.reload();
+        pad = new PadMap(this);
+        nativePad(pad.actions);
+        if (photo == null) touch.reload();
         gyro.start();
         vibration.start(this);
     }

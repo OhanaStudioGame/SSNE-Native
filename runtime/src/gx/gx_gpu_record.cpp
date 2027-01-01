@@ -164,7 +164,8 @@ void note_view() {
 
 void note_hud(GpuFrame& f, size_t off, uint32_t n, uint32_t stride) {
     float k = widescreen_frame_factor();
-    if (k <= 1.001f) return;
+    const bool hide = photo_active();
+    if (k <= 1.001f && !hide) return;
     if (!(g.xf_reg[0x26] & 1)) { note_view(); return; }
     const DrawCfg& c = R->state.cfg;
     const Texture* t0 = c.stages > 0 && c.st[0].tex_enabled ? c.tex[c.st[0].texmap & 7] : nullptr;
@@ -177,6 +178,12 @@ void note_hud(GpuFrame& f, size_t off, uint32_t n, uint32_t stride) {
         float x = p[0] / p[3], y = p[1] / p[3];
         h.mn = std::min(h.mn, x); h.mx = std::max(h.mx, x);
         h.ymn = std::min(h.ymn, y); h.ymx = std::max(h.ymx, y);
+    }
+    if (hide) {  // photo mode: everything that doesn't span the screen goes outside it
+        if (h.mx - h.mn >= 1.9f && h.ymx - h.ymn >= 1.9f) return;
+        const float away[4] = {3, 3, 0, 1};
+        for (uint32_t i = 0; i < n; i++) memcpy(f.vtx.data() + off + size_t(i) * stride, away, 16);
+        return;
     }
     // Zoomed in (sniper rifle), the scope is four quarter-circle images meeting at the middle of the screen (of the
     // player's view in split screen) and reaching well past its sides, laid out for 4:3: widened with the frame, they

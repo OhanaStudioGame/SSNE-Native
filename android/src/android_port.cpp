@@ -29,6 +29,11 @@ std::mutex g_touch_mutex;
 Touch g_touch;
 std::atomic<int> g_command{CMD_NONE};
 std::atomic<bool> g_paused{false};
+std::atomic<int> g_pad[kPadButtons] = {PAD_DO_L, PAD_DO_B, PAD_DO_A, PAD_DO_Z, PAD_DO_Y, PAD_DO_X, PAD_NOTHING, PAD_DO_R, PAD_NOTHING, PAD_NOTHING,
+                                       PAD_MENU, PAD_DO_START, PAD_DO_UP, PAD_DO_DOWN, PAD_DO_LEFT, PAD_DO_RIGHT};
+std::atomic<bool> g_pad_changed{false};
+std::atomic<int> g_photo{PHOTO_OFF};
+std::atomic<float> g_rise{0}, g_zoom{0};
 
 // ---------------------------------------------------------------- crash report
 
@@ -138,6 +143,11 @@ Touch take_touch() {
 
 Command take_command() { return Command(g_command.exchange(CMD_NONE)); }
 bool app_paused() { return g_paused.load(); }
+int pad_map(int button) { return g_pad[button].load(); }
+bool take_pad_change() { return g_pad_changed.exchange(false); }
+PhotoState photo_state() { return PhotoState(g_photo.load()); }
+void set_photo_state(PhotoState state) { g_photo = state; }
+void photo_hold(float& rise, float& zoom) { rise = g_rise.load(); zoom = g_zoom.load(); }
 
 }  // namespace android_port
 
@@ -167,7 +177,38 @@ JNIEXPORT jboolean JNICALL Java_fr_ohana_sam_GameActivity_nativeMotor(JNIEnv*, j
     return !ssne::paused() && ssne::pad_motor(0) == 1;
 }
 
-JNIEXPORT void JNICALL Java_fr_ohana_sam_GameActivity_nativeCommand(JNIEnv*, jclass, jint command) { g_command = command; }
+JNIEXPORT void JNICALL Java_fr_ohana_sam_GameActivity_nativeCommand(JNIEnv*, jclass, jint command) {
+    if (command == CMD_PHOTO) g_photo = PHOTO_OFF;
+    g_command = command;
+}
+
+JNIEXPORT void JNICALL Java_fr_ohana_sam_GameActivity_nativePad(JNIEnv* env, jclass, jintArray actions) {
+    jint values[kPadButtons] = {};
+    if (env->GetArrayLength(actions) != kPadButtons) return;
+    env->GetIntArrayRegion(actions, 0, kPadButtons, values);
+    for (int i = 0; i < kPadButtons; i++) g_pad[i] = values[i];
+    g_pad_changed = true;
+}
+
+JNIEXPORT jint JNICALL Java_fr_ohana_sam_PhotoMode_nativeState(JNIEnv*, jclass) { return g_photo.load(); }
+
+JNIEXPORT void JNICALL Java_fr_ohana_sam_PhotoMode_nativeHold(JNIEnv*, jclass, jfloat rise, jfloat zoom) {
+    g_rise = rise;
+    g_zoom = zoom;
+}
+
+JNIEXPORT void JNICALL Java_fr_ohana_sam_Cheats_nativeSet(JNIEnv*, jclass, jint flags, jfloat jump, jfloat damage) {
+    ssne::Cheats cheats;
+    cheats.invulnerable = flags & 1;
+    cheats.infinite_ammo = flags & 2;
+    cheats.all_weapons = flags & 4;
+    cheats.unlock_all = flags & 8;
+    cheats.any_level = flags & 16;
+    cheats.jump = jump;
+    cheats.damage = damage;
+    ssne::set_cheats(cheats);
+    printf("[app] cheats %d, jump %.1f, damage %.1f\n", flags, jump, damage);
+}
 
 JNIEXPORT void JNICALL Java_fr_ohana_sam_GameActivity_nativePaused(JNIEnv*, jclass, jboolean paused) {
     g_paused = paused;
