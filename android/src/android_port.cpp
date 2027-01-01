@@ -29,7 +29,7 @@ std::mutex g_touch_mutex;
 Touch g_touch;
 std::atomic<int> g_command{CMD_NONE};
 std::atomic<bool> g_paused{false};
-std::atomic<int> g_pad[kPadButtons] = {PAD_DO_L, PAD_DO_B, PAD_DO_A, PAD_DO_Z, PAD_DO_Y, PAD_DO_X, PAD_NOTHING, PAD_DO_R, PAD_NOTHING, PAD_NOTHING,
+std::atomic<int> g_pad[kPadButtons] = {PAD_DO_L, PAD_DO_B, PAD_DO_A, PAD_DO_Z, PAD_DO_Y, PAD_DO_X, PAD_DO_B, PAD_DO_R, PAD_NOTHING, PAD_NOTHING,
                                        PAD_MENU, PAD_DO_START, PAD_DO_UP, PAD_DO_DOWN, PAD_DO_LEFT, PAD_DO_RIGHT};
 std::atomic<bool> g_pad_changed{false};
 std::atomic<int> g_photo{PHOTO_OFF};

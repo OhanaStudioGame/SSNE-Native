@@ -197,6 +197,7 @@ public final class LauncherActivity extends Activity {
         panel.addView(line(option("Netteté", "picture", formerScale(this), PICTURES), option("Bords lisses", "smooth", 1, EDGES)), look.row(6));
         panel.addView(line(option("Compteur FPS", "counter", 1, new String[] {"Caché", "Affiché"}),
             go("Fond d'écran", view -> chooseWallpaper())), look.row(8));
+        panel.addView(option("Écran partagé à 2 joueurs", "split", 0, new String[] {"L'un au-dessus de l'autre", "Côte à côte"}), look.row(8));
         section(panel, "Commandes");
         panel.addView(line(go("Boutons tactiles", view -> startActivity(new Intent(this, ControlsActivity.class))),
             go("Manette", view -> startActivity(new Intent(this, PadActivity.class)))), look.row(6));

@@ -896,7 +896,7 @@ void install_landing_fix() {
 // the 2-player mode (called from 80167098) answers with the port's choice instead (set_split_two).
 const uint32_t kConfigLookupSig[6] = {0x9421FFF0u, 0x7C0802A6u, 0xBFC10008u, 0x90010014u, 0x7CBE2B78u, 0x4BFFFDD5u};
 const uint32_t kSplitLayoutSig[6] = {0x9421FFB8u, 0x7C0802A6u, 0xDBE10040u, 0xBEC10018u, 0x9001004Cu, 0x480004F9u};
-constexpr uint32_t kConfigLookup = 0x80113770, kSplitLayout = 0x80166D90, kTwoSplitLookupReturn = 0x8016709C;
+uint32_t kConfigLookup = 0x80113770, kSplitLayout = 0x80166D90, kTwoSplitLookupReturn = 0x8016709C;  // USA
 PPCFunc g_orig_config_lookup = nullptr;
 std::atomic<int> g_split_two{-1};  // -1: the game's setting
 
@@ -912,8 +912,14 @@ void hle_config_lookup(PPCContext& ctx) {
 }
 
 void install_split_choice() {
+    if (!code_matches(kSplitLayout, kSplitLayoutSig)) {  // Europe
+        kConfigLookup = 0x80113728; kSplitLayout = 0x80166D38; kTwoSplitLookupReturn = 0x80167044;
+    }
     const SSNEFuncEntry* f = ssne_find_func(kConfigLookup);
-    if (!f || !code_matches(kConfigLookup, kConfigLookupSig) || !code_matches(kSplitLayout, kSplitLayoutSig)) {
+    const uint32_t call = mem_read32(kTwoSplitLookupReturn - 4);  // the lookup it answers
+    const uint32_t target = kTwoSplitLookupReturn - 4 + uint32_t(int32_t(call << 6) >> 6 & ~3);
+    if (!f || !code_matches(kConfigLookup, kConfigLookupSig) || !code_matches(kSplitLayout, kSplitLayoutSig) ||
+        (call & 0xFC000003u) != 0x48000001u || target != kConfigLookup) {
         fprintf(stdout, "[ssne] split screen: layout choice not found (different game build?)\n");
         return;
     }

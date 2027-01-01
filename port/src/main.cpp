@@ -1560,6 +1560,7 @@ int main(int argc, char** argv) {
 #ifdef __ANDROID__
         else if (a == "--base" && i + 1 < argc) ++i;
         else if (a == "--counter" && i + 1 < argc) g_set.top_bar = atoi(argv[++i]) ? 1 : 0;
+        else if (a == "--split" && i + 1 < argc) g_set.split_two = std::clamp(atoi(argv[++i]), 1, 2);  // top / bottom, side by side
         else if (a == "--smooth" && i + 1 < argc) {
             static const char* const kModes[] = {"off", "fxaa", "msaa2", "msaa4"};
             g_set.antialiasing = kModes[std::clamp(atoi(argv[++i]), 0, 3)];

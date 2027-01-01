@@ -13,7 +13,7 @@ import java.nio.charset.StandardCharsets;
 
 final class PadMap {
     static final int NONE = 0, A = 1, B = 2, X = 3, Y = 4, Z = 5, START = 6, L = 7, R = 8, UP = 9, DOWN = 10, LEFT = 11, RIGHT = 12, MENU = 13;
-    static final String[] ACTIONS = {"Rien", "A : utiliser, valider", "B : recharger, zoom, retour", "X : arme suivante (garder : roue)",
+    static final String[] ACTIONS = {"Rien", "A : utiliser, valider", "B : changer de munitions, zoom, retour", "X : arme suivante (garder : roue)",
         "Y : arme précédente", "Z : NETRICSA", "Start : pause", "L : sauter", "R : tirer",
         "Croix haut", "Croix bas", "Croix gauche", "Croix droite", "Menu de l'appli (\u2261)",
         "Tronçonneuse", "Desert Hawk", "Fusil à double canon", "Uzis, mitrailleuse", "Lance-roquettes, lance-grenades",
@@ -25,7 +25,7 @@ final class PadMap {
         KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT};
     static final String[] NAMES = {"Bouton A", "Bouton B", "Bouton X", "Bouton Y", "L1 (LB)", "R1 (RB)", "L2 (LT)", "R2 (RT)",
         "Clic joystick gauche", "Clic joystick droit", "Select", "Start", "Croix haut", "Croix bas", "Croix gauche", "Croix droite"};
-    private static final int[] DEFAULTS = {L, B, A, Z, Y, X, NONE, R, NONE, NONE, MENU, START, UP, DOWN, LEFT, RIGHT};
+    private static final int[] DEFAULTS = {L, B, A, Z, Y, X, B, R, NONE, NONE, MENU, START, UP, DOWN, LEFT, RIGHT};
     static final int L2 = 6, R2 = 7, SELECT = 10, HAT = 12;
 
     static boolean analog(int button) { return button == L2 || button == R2 || button >= HAT; }

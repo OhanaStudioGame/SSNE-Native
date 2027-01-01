@@ -51,7 +51,7 @@ final class TouchLayout {
         new Item("r", "R (tirer)", "R", "TIR", BUTTON, .885f, .625f, 1.5f, R, 1, Color.rgb(222, 62, 40), true),
         new Item("l", "L (sauter)", "L", "SAUT", BUTTON, .785f, .725f, 1.15f, L, 1, Color.rgb(46, 150, 214), true),
         new Item("a", "A (utiliser)", "A", "OK", BUTTON, .868f, .835f, 1f, A, 0, Color.rgb(46, 176, 110), true),
-        new Item("b", "B (retour)", "B", "", BUTTON, .775f, .910f, .85f, B, 0, Color.rgb(196, 60, 60), true),
+        new Item("b", "B (munitions)", "B", "BALLES", BUTTON, .775f, .910f, .85f, B, 0, Color.rgb(196, 60, 60), true),
         new Item("x", "X (arme)", "X", "ARME", BUTTON, .950f, .420f, .95f, X, 0, Color.rgb(236, 158, 50), true),
         new Item("y", "Y (arme)", "Y", "ARME", BUTTON, .865f, .385f, .95f, Y, 0, Color.rgb(236, 158, 50), true),
         new Item("z", "Z", "Z", "", BUTTON, .055f, .235f, .85f, Z, 0, Color.rgb(134, 104, 214), true),
