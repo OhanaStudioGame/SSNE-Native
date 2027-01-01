@@ -225,14 +225,15 @@ struct Pacing {
     std::chrono::steady_clock::time_point last{};
     uint32_t passes = 0, doubles = 0, fallbacks = 0;
     double execute_ms = 0, swap_ms = 0, worst_ms = 0;
-    double cost = 0;  // smoothed time to execute one frame
+    double cost = 0;  // smoothed time to execute one frame; includes waiting for the display in easy scenes
+    double recent = 16.7;  // smoothed time between passes, over about a third of a second
     bool heavy = false;
 
     void executed(double ms, int count) {
         execute_ms += ms;
         if (ms > 250) return;  // loading, shaders
         cost += (ms / count - cost) * 0.05;
-        heavy = cost > (heavy ? 11 : 14);
+        heavy = cost > (heavy ? 11 : 14) && recent > (heavy ? 18 : 20);
     }
 
     int frames() {
@@ -245,7 +246,10 @@ struct Pacing {
         if (period > 200) owed = 0;  // a pause or loading
         else if (period > 18.5) owed = std::min(owed + (period - 16.7) / 16.7, 1.5);
         else owed = std::max(0.0, owed - 0.5);
-        if (period < 200) usual += (period - usual) * 0.02;
+        if (period < 200) {
+            usual += (period - usual) * 0.02;
+            recent += (std::min(period, 40.0) - recent) * 0.05;  // one hitch alone doesn't count
+        }
         if (heavy) { usual = 16.7; owed = 0; pairs_until = {}; return 1; }
         if (now < pairs_until) { usual = 16.7; owed = 0; return 2; }
         if (usual > 21) {
