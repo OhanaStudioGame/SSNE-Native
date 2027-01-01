@@ -58,7 +58,7 @@ enum : GLenum {
     NEAREST_MIPMAP_NEAREST = 0x2700, LINEAR_MIPMAP_NEAREST = 0x2701, NEAREST_MIPMAP_LINEAR = 0x2702,
     LINEAR_MIPMAP_LINEAR = 0x2703,
     TEXTURE0 = 0x84C0,
-    COLOR_BUFFER_BIT = 0x4000, DEPTH_BUFFER_BIT = 0x0100,
+    COLOR_BUFFER_BIT = 0x4000, DEPTH_BUFFER_BIT = 0x0100, STENCIL_BUFFER_BIT = 0x0400,
     FRAMEBUFFER = 0x8D40, READ_FRAMEBUFFER = 0x8CA8, DRAW_FRAMEBUFFER = 0x8CA9, COLOR_ATTACHMENT0 = 0x8CE0,
     DEPTH_ATTACHMENT = 0x8D00, DEPTH_STENCIL_ATTACHMENT = 0x821A, FRAMEBUFFER_COMPLETE = 0x8CD5,
     ARRAY_BUFFER = 0x8892, ELEMENT_ARRAY_BUFFER = 0x8893, STREAM_DRAW = 0x88E0, DYNAMIC_DRAW = 0x88E8,
@@ -163,6 +163,7 @@ enum : GLenum {
 // ARB_get_program_binary (core in 4.1, the shader cache) and KHR / ARB_parallel_shader_compile (shaders compiled on
 // the driver's threads). Null when the driver doesn't have them.
 #define SSNE_GL_OPTIONAL_FUNCS(X)                                                                               \
+    X(void, InvalidateFramebuffer, (GLenum target, GLsizei n, const GLenum* attachments))                       \
     X(void, SamplerParameterf, (GLuint s, GLenum pname, GLfloat v))                                             \
     X(void, TexImage2DMultisample, (GLenum target, GLsizei samples, GLenum ifmt, GLsizei w, GLsizei h,           \
                                     GLboolean fixed))                                                           \

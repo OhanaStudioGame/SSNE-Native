@@ -195,7 +195,13 @@ double shown_height(SDL_Window* win) {
 }
 
 // Native resolution (scale = -1): the image rendered at exactly the size it's shown (twice that with supersampling).
+#ifdef __ANDROID__
+int g_lines = 0;  // a fixed picture height between two whole scales
+#endif
 int native_height(SDL_Window* win) {
+#ifdef __ANDROID__
+    if (g_lines > 0) return g_lines;
+#endif
     int nh = std::max(224, int(std::lround(shown_height(win))));
     if (g_set.antialiasing == "ssaa") nh *= 2;
     return std::min(nh, 448 * 8);
@@ -1342,7 +1348,12 @@ void apply_settings(SDL_Window* win) {
     {
         const std::string& aa = g_set.antialiasing;
         int msaa = aa == "msaa2" ? 2 : aa == "msaa4" ? 4 : aa == "msaa8" ? 8 : 1;
-        ssne::gpu_renderer_set_antialiasing(msaa, aa == "fxaa", aa != "off");
+        ssne::gpu_renderer_set_antialiasing(msaa, aa == "fxaa",
+#ifdef __ANDROID__
+                                              false);  // the picture is never larger than the screen: no smooth downscaling
+#else
+                                              aa != "off");
+#endif
     }
     ssne::gpu_renderer_set_anisotropy(g_set.anisotropy);
     ssne::set_frame_limit(g_set.fps_limit);
@@ -1405,7 +1416,7 @@ int main(int argc, char** argv) {
         else if (a == "--smooth" && i + 1 < argc) {
             static const char* const kModes[] = {"off", "fxaa", "msaa2", "msaa4"};
             g_set.antialiasing = kModes[std::clamp(atoi(argv[++i]), 0, 3)];
-            g_set.anisotropy = 8;
+            g_set.anisotropy = 4;
         }
         else if (a == "--game" && i + 1 < argc) {
             std::string why;
@@ -1426,6 +1437,9 @@ int main(int argc, char** argv) {
         else if (a == "--scale" && i + 1 < argc) {  // 0 = automatic, "native" (or -1) = native resolution
             std::string v = argv[++i];
             g_set.scale = v == "native" ? -1 : std::clamp(atoi(v.c_str()), -1, 8);
+#ifdef __ANDROID__
+            if (v == "2.5") { g_set.scale = -1; g_lines = 1120; }
+#endif
         }
         else if (a == "--fov" && i + 1 < argc) g_set.fov = std::clamp(atoi(argv[++i]), 45, 110);
         else if (a == "--fps" && i + 1 < argc) {

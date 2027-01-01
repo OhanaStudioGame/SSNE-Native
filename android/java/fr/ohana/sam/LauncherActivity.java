@@ -37,10 +37,17 @@ public final class LauncherActivity extends Activity {
     static { System.loadLibrary("main"); }
 
     private static final int PICK_DISC = 1, PICK_CODE = 2, PICK_PICTURE = 3;
-    private static final String[] SCALES = {"Automatique", "Économe (x1)", "Nette (x2)", "Très nette (x3)", "Maximum (x4)"};
+    static final String[] SCALES = {"0", "1", "2", "2.5", "3", "4"};
+    private static final String[] PICTURES = {"Automatique", "Économe (x1)", "Nette (x2)", "Plus nette (x2,5)", "Très nette (x3)", "Maximum (x4)"};
     private static final String[] EDGES = {"Non", "Légers", "Nets (x2)", "Très nets (x4)"};
     private static String busy = "", problem = "";
     private static LauncherActivity current;
+
+    private static int formerScale(Context context) {
+        int former = TouchLayout.number(context, "scale", 0, 0, 4);
+        return former < 3 ? former : former + 1;
+    }
+    static int scale(Context context) { return TouchLayout.number(context, "picture", formerScale(context), 0, SCALES.length - 1); }
 
     private Look look;
     private ImageView scene;
@@ -140,7 +147,7 @@ public final class LauncherActivity extends Activity {
         play.setEnabled(disc && code && free);
         play.setAlpha(play.isEnabled() ? 1 : .45f);
         panel.addView(play, look.row(10));
-        panel.addView(line(option("Image", "scale", 0, SCALES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
+        panel.addView(line(option("Image", "picture", formerScale(this), PICTURES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
         panel.addView(line(option("Vibrations", "vibration", 2, Vibration.LEVELS),
             look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
         panel.addView(line(option("Bords lisses", "smooth", 1, EDGES),

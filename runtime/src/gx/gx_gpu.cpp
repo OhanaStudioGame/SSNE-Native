@@ -514,13 +514,25 @@ void rt_release(const RT& r) {
 // ------------------------------------------------------------------ textures
 struct GlTex { GLuint tex; int w, h; uint64_t last_used; };
 std::unordered_map<uint64_t, GlTex> g_textures;     // decoded RAM textures by Texture::id
-struct PooledTex { RT rt; uint64_t last_used; RT conv{}; int conv_fmt = -1; };
+struct PooledTex {
+    RT rt; uint64_t last_used; RT conv{}; int conv_fmt = -1;
+    bool converted = false;  // rt itself holds the conversion to conv_fmt (phones, see g_raw_copies)
+};
+// Phones render in tiles: every pass over a full-size texture moves it through slow memory. Copies are written once, in
+// the format they are normally read as; the raw texels are kept too only after a game was seen to need them.
+bool g_raw_copies = !kES;
+// The bound framebuffer is about to be written completely: its old contents need not be fetched.
+void discard_target(int colors = 1) {
+    static const GLenum all[2] = {COLOR_ATTACHMENT0, COLOR_ATTACHMENT1};
+    if (kES && InvalidateFramebuffer) InvalidateFramebuffer(FRAMEBUFFER, colors, all);
+}
 // EFB copies by copy id: raw RGBA8 at internal res, plus (conv) the copy already encoded/decoded as the texture
 // format it is normally read as, made in the same pass (saves a full-size reinterpretation pass per copy).
 std::unordered_map<uint64_t, PooledTex> g_copies;
 std::unordered_map<uint64_t, PooledTex> g_views;    // reinterpreted copies: key = copy id * 16 + tex format
 
-GLuint g_copy_prog = 0, g_reint_prog = 0, g_copy_mrt_prog = 0, g_mrt_fbo = 0;
+GLuint g_copy_prog = 0, g_reint_prog = 0, g_copy_mrt_prog = 0, g_mrt_fbo = 0, g_copy_conv_prog = 0;
+GLint g_copy_conv_u_rect = -1, g_copy_conv_u_mode = -1;
 GLint g_copy_mrt_u_rect = -1, g_copy_mrt_u_mode = -1;
 
 // The texture format a game reads an EFB copy format back as (same bits): I4/I8/IA4/IA8/RGB565/RGB5A3/RGBA8 for
@@ -602,12 +614,17 @@ GLuint texture_for(const Texture* t) {
         if (ct == g_copies.end()) return g_white;
         // Already converted by the copy pass, or a format whose reinterpretation is the identity (RGBA8 as RGBA8).
         if (ct->second.conv.tex && ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.conv.tex; }
+        if (ct->second.converted) {
+            if (ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
+            g_raw_copies = true;
+        }
         if (t->copy_fmt == 6 && t->tex_fmt == 6) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
         // Reinterpret: encode each texel as the copy format, decode it as the texture format.
         g_phase = "reinterpret";
         GLuint prof_q0 = g_prof ? prof_stamp() : 0;
         RT out = rt_acquire(ct->second.rt.w, ct->second.rt.h);
         BindFramebuffer(FRAMEBUFFER, out.fbo);
+        discard_target();
         Viewport(0, 0, out.w, out.h);
         pass_state();
         sc_program(g_reint_prog);
@@ -1556,6 +1573,12 @@ const char* kCopyMrtFS =
     "  o2 = reint(raw, u_mode);\n"
     "}\n";
 
+const char* kCopyConvFS =
+    "#version 330 core\n"
+    "uniform sampler2D u_src;\nuniform ivec4 u_rect;\nuniform ivec4 u_mode;\nout vec4 o;\n"
+    SSNE_REINT_FUNC
+    "void main() { o = reint(texelFetch(u_src, u_rect.xy + ivec2(gl_FragCoord.xy), 0), u_mode); }\n";
+
 // Side fill: renders the kFillW x kFillH fill texture from a mip level of the output, 3x3 blur, darkened.
 const char* kFillFS =
     "#version 330 core\n"
@@ -1853,6 +1876,11 @@ void run_clear(const GpuCmd& cmd) {
     sc_scissor(SX(cmd.x), SY(cmd.y), SX(cmd.x + cmd.w) - SX(cmd.x), SY(cmd.y + cmd.h) - SY(cmd.y));
     sc_cap(COLOR_LOGIC_OP, false);
     GLbitfield mask = 0;
+    // The whole picture (the rows below it are never shown): without the scissor the clear needs no old contents.
+    if (kES && cmd.x == 0 && cmd.y == 0 && cmd.w >= EFB_W && cmd.h >= 448 && cmd.cu && cmd.zu) {
+        sc_cap(SCISSOR_TEST, false);
+        mask |= STENCIL_BUFFER_BIT;
+    }
     if (cmd.cu || cmd.au) {
         sc_color_mask(cmd.cu, cmd.cu, cmd.cu, cmd.au);
         ClearColor(float(cmd.color & 255) / 255.f, float((cmd.color >> 8) & 255) / 255.f,
@@ -1893,6 +1921,7 @@ void run_copy_tex(const GpuCmd& cmd) {
     if (comp) {
         auto base = g_copies.find(cmd.base_copy_id);
         if (base != g_copies.end()) {
+            if (base->second.converted) g_raw_copies = true;
             const RT& b = base->second.rt;
             BindFramebuffer(READ_FRAMEBUFFER, b.fbo);
             BindFramebuffer(DRAW_FRAMEBUFFER, t.fbo);
@@ -1908,7 +1937,19 @@ void run_copy_tex(const GpuCmd& cmd) {
             Clear(COLOR_BUFFER_BIT);
         }
     }
-    if (mrt) {
+    const bool once = mrt && !g_raw_copies && g_copy_conv_prog;
+    if (once) {
+        mrt = false;
+        BindFramebuffer(FRAMEBUFFER, t.fbo);
+        discard_target();
+        Viewport(0, 0, w, h);
+        sc_program(g_copy_conv_prog);
+        Uniform4iv(g_copy_conv_u_rect, 1, rect);
+        GLint mode[4] = {cmd.copy_fmt, nat, cmd.intensity ? 1 : 0, 0};
+        Uniform4iv(g_copy_conv_u_mode, 1, mode);
+        entry.conv_fmt = nat;
+        entry.converted = true;
+    } else if (mrt) {
         RT conv = rt_acquire(w, h);
         // Blend factors left over from a dual-source (SRC1) blend make a 2-target draw invalid on some drivers
         // (Mesa) even with blending disabled: reset them to plain ones.
@@ -1916,6 +1957,7 @@ void run_copy_tex(const GpuCmd& cmd) {
         BindFramebuffer(FRAMEBUFFER, g_mrt_fbo);
         FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT0, TEXTURE_2D, t.tex, 0);
         FramebufferTexture2D(FRAMEBUFFER, COLOR_ATTACHMENT1, TEXTURE_2D, conv.tex, 0);
+        discard_target(2);
         Viewport(0, 0, w, h);
         sc_program(g_copy_mrt_prog);
         Uniform4iv(g_copy_mrt_u_rect, 1, rect);
@@ -1925,6 +1967,7 @@ void run_copy_tex(const GpuCmd& cmd) {
         entry.conv_fmt = nat;
     } else {
         BindFramebuffer(FRAMEBUFFER, t.fbo);
+        if (!comp) discard_target();
         Viewport(xoff, yoff, bw, bh);
         sc_program(g_copy_prog);
         Uniform4iv(g_copy_u_rect, 1, rect);
@@ -1956,17 +1999,23 @@ void run_copy_xfb(const GpuCmd& cmd) {
         g_out_w = w; g_out_h = h;
     }
     pass_state();
+    // FXAA can read the picture where it was drawn; on phones that saves moving it through memory two more times.
+    const bool direct = kES && g_fxaa && g_fxaa_prog && g_msaa <= 1 && cmd.x == 0 && cmd.y == 0;
+    if (!direct) {
     BindFramebuffer(READ_FRAMEBUFFER, g_efb_fbo);
     BindFramebuffer(DRAW_FRAMEBUFFER, g_out_fbo);
     BlitFramebuffer(SX(cmd.x), SY(cmd.y), SX(cmd.x) + w, SY(cmd.y) + h, 0, 0, w, h,
                     COLOR_BUFFER_BIT, NEAREST);
     // The TV shows RGB only: make the output opaque (EFB alpha is often 0, and the port draws the image with
     // alpha blending, which would make it invisible).
-    BindFramebuffer(FRAMEBUFFER, g_out_fbo);
-    sc_color_mask(0, 0, 0, 1);
-    ClearColor(0, 0, 0, 1);
-    Clear(COLOR_BUFFER_BIT);
-    sc_color_mask(1, 1, 1, 1);
+    if (!kES || g_msaa > 1) {  // (phones: the port draws it with blending off)
+        BindFramebuffer(FRAMEBUFFER, g_out_fbo);
+        sc_color_mask(0, 0, 0, 1);
+        ClearColor(0, 0, 0, 1);
+        Clear(COLOR_BUFFER_BIT);
+        sc_color_mask(1, 1, 1, 1);
+    }
+    }
     g_final_tex = g_out_tex;
     g_final_fbo = g_out_fbo;
     if (g_fxaa && g_fxaa_prog) {
@@ -1977,11 +2026,13 @@ void run_copy_xfb(const GpuCmd& cmd) {
             g_fxaa_w = w; g_fxaa_h = h;
         }
         BindFramebuffer(FRAMEBUFFER, g_fxaa_fbo);
+        discard_target();
         Viewport(0, 0, w, h);
         sc_program(g_fxaa_prog);
         float rcp[2] = {1.f / float(w), 1.f / float(h)};
+        if (direct) { rcp[0] = 1.f / float((SX(EFB_W) + 7) & ~7); rcp[1] = 1.f / float((SY(EFB_H) + 7) & ~7); }
         Uniform2fv(g_fxaa_u_rcp, 1, rcp);
-        sc_texture(0, g_out_tex);
+        sc_texture(0, direct ? g_efb_color : g_out_tex);
         sc_sampler(0, sampler_for(4, true, 0, 0));  // bilinear, clamp
         DrawArrays(TRIANGLES, 0, 3);
         sc_sampler(0, 0);
@@ -2059,7 +2110,29 @@ void prof_frame(const GpuFrame& f) {
     g_prof_used = 0;
 }
 
+#ifdef SSNE_GLES
+// One frame's outline in the journal now and then: what the game copies and clears, and how much it draws in between.
+void outline(const GpuFrame& f) {
+    std::string s = "[gpu] frame outline:";
+    int draws = 0;
+    for (const GpuCmd& c : f.cmds) {
+        if (c.type == GpuCmd::DRAW) { draws++; continue; }
+        char b[120];
+        if (c.type == GpuCmd::CLEAR) snprintf(b, sizeof(b), " %dd clear %d,%d %dx%d %d%d%d;", draws, c.x, c.y, c.w, c.h, c.cu, c.au, c.zu);
+        else if (c.type == GpuCmd::COPY_XFB) snprintf(b, sizeof(b), " %dd show %d,%d %dx%d;", draws, c.x, c.y, c.w, c.h);
+        else snprintf(b, sizeof(b), " %dd copy %d,%d %dx%d f%d%s%s;", draws, c.x, c.y, c.w, c.h, int(c.copy_fmt), c.half ? " half" : "",
+                      c.base_copy_id ? " part" : "");
+        s += b;
+        draws = 0;
+    }
+    log_message(s + (g_raw_copies ? " raw copies" : ""));
+}
+#endif
+
 void execute(GpuFrame& f) {
+#ifdef SSNE_GLES
+    if (g_frame_no % 900 == 899) outline(f);
+#endif
     auto t0 = std::chrono::steady_clock::now();
     sc_invalidate();  // the port's UI used the context since the last frame
     poll_timer_queries();
@@ -2268,6 +2341,13 @@ bool gpu_renderer_init(void* (*getproc)(const char*), int scale, std::string& er
         BindFramebuffer(FRAMEBUFFER, 0);
     }
     g_reint_prog = link(kFullscreenVS, kReinterpretFS);
+    g_copy_conv_prog = kES ? link(kFullscreenVS, kCopyConvFS) : 0;
+    if (g_copy_conv_prog) {
+        UseProgram(g_copy_conv_prog);
+        Uniform1i(GetUniformLocation(g_copy_conv_prog, "u_src"), 0);
+        g_copy_conv_u_rect = GetUniformLocation(g_copy_conv_prog, "u_rect");
+        g_copy_conv_u_mode = GetUniformLocation(g_copy_conv_prog, "u_mode");
+    }
     if (!g_copy_prog || !g_reint_prog) { err = "failed to build GPU renderer shaders"; return false; }
     UseProgram(g_copy_prog);
     Uniform1i(GetUniformLocation(g_copy_prog, "u_src"), 0);
