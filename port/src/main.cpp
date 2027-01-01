@@ -7,6 +7,7 @@
 #endif
 #ifdef __ANDROID__
 #include <GLES3/gl32.h>
+#include <unistd.h>
 #include "android_port.h"
 #else
 #include <SDL_opengl.h>
@@ -196,6 +197,7 @@ double shown_height(SDL_Window* win) {
 
 // Native resolution (scale = -1): the image rendered at exactly the size it's shown (twice that with supersampling).
 #ifdef __ANDROID__
+ImFont* g_counter_font = nullptr;
 int g_lines = 0;  // a fixed picture height between two whole scales
 #endif
 int native_height(SDL_Window* win) {
@@ -247,18 +249,18 @@ struct Pacing {
 
 // Automatic resolution from the images really shown. The GPU's own time says little on a phone: its clock follows the
 // load, so an easy scene can take as long per frame as a heavy one.
+constexpr int kPhoneLines[] = {896, 1120, 1344};  // 2x, 2.5x, 3x
 struct PhoneScale {
-    uint32_t window_start = 0, raise_at = 0, raise_wait = 20000;
+    uint32_t window_start = 0, raise_at = 0, raise_wait = 15000;
     uint64_t shown = 0;
-    int bad = 0;
+    int bad = 0, level = 1;
 } g_phone_scale;
 uint64_t shown_frames();
-int fit_scale(SDL_Window* win);
-void update_phone_scale(SDL_Window* win, double gpu_ms) {
+double shown_height(SDL_Window* win);
+int phone_lines(SDL_Window* win) { return std::min(kPhoneLines[g_phone_scale.level], std::max(448, int(shown_height(win)))); }
+void update_phone_scale(double gpu_ms) {
     PhoneScale& p = g_phone_scale;
     const uint32_t now = SDL_GetTicks();
-    const int fit = std::max(2, fit_scale(win));
-    if (g_auto.cur == 0 || g_auto.cur > fit) g_auto.cur = fit;
     if (!ssne::player_control_active() || ssne::paused()) {  // menus, loading and videos don't count
         p.window_start = now; p.shown = shown_frames(); p.bad = 0;
         return;
@@ -267,24 +269,25 @@ void update_phone_scale(SDL_Window* win, double gpu_ms) {
     const double rate = double(shown_frames() - p.shown) * 1000.0 / double(now - p.window_start);
     p.window_start = now;
     p.shown = shown_frames();
-    p.bad = rate < 52 && gpu_ms > 11 ? p.bad + 1 : 0;
+    p.bad = rate < 53 && gpu_ms > 9 ? p.bad + 1 : 0;
     if (p.raise_at == 0) p.raise_at = now + p.raise_wait;
-    char line[128];
-    if (p.bad >= 5 && g_auto.cur > 2) {
-        g_auto.cur--;
+    const double up = p.level < 2 ? double(kPhoneLines[p.level + 1]) / kPhoneLines[p.level] : 1;
+    const int before = p.level;
+    if (p.bad >= 3 && p.level > 0) {
+        p.level--;
         p.bad = 0;
         p.raise_wait = std::min(p.raise_wait * 2, 240000u);
         p.raise_at = now + p.raise_wait;
-        snprintf(line, sizeof(line), "[gpu] automatic resolution: %dx (%.0f images per second, %.1f ms per frame)", g_auto.cur, rate, gpu_ms);
-        log_line(line);
-    } else if (rate < 57) {
-        p.raise_at = std::max(p.raise_at, now + 5000);
-    } else if (gpu_ms * ((g_auto.cur + 1) * (g_auto.cur + 1)) / double(g_auto.cur * g_auto.cur) > 12) {
-        p.raise_at = std::max(p.raise_at, now + 5000);  // the next step would not fit in a refresh
-    } else if (g_auto.cur < fit && now >= p.raise_at) {
-        g_auto.cur++;
+    } else if (rate < 57 || gpu_ms * up * up > 13.5) {
+        p.raise_at = std::max(p.raise_at, now + 5000);  // no room for the next step
+    } else if (p.level < 2 && now >= p.raise_at) {
+        p.level++;
         p.raise_at = now + p.raise_wait;
-        log_line("[gpu] automatic resolution: " + std::to_string(g_auto.cur) + "x");
+    }
+    if (p.level != before) {
+        char line[128];
+        snprintf(line, sizeof(line), "[gpu] automatic resolution: %d lines (%.0f images per second, %.1f ms per frame)", kPhoneLines[p.level], rate, gpu_ms);
+        log_line(line);
     }
 }
 #endif
@@ -340,7 +343,12 @@ void update_auto_scale(SDL_Window* win) {
         }
     }
 #ifdef __ANDROID__
-    if (g_set.scale == 0) update_phone_scale(win, g_auto.gpu_ms);
+    if (g_set.scale == 0) {
+        update_phone_scale(g_auto.gpu_ms);
+        const int lines = phone_lines(win);
+        if (ssne::gpu_renderer_native() != lines) ssne::gpu_renderer_set_native(lines);
+        return;
+    }
 #endif
     if (g_set.scale < 0) {  // native: follows the window (and the image's width: 4:3 front end, widescreen gameplay)
         int nh = native_height(win);
@@ -394,6 +402,12 @@ void update_ui_scale(SDL_Window* win) {
     io.Fonts->AddFontDefault(&cfg);
 #ifdef __ANDROID__
     io.FontGlobalScale = 1;
+    g_counter_font = nullptr;
+    for (const char* path : {"/system/fonts/Roboto-Bold.ttf", "/system/fonts/Roboto-Regular.ttf"}) {
+        if (g_counter_font || access(path, R_OK) != 0) continue;
+        static const ImWchar kLetters[] = {' ', 'Z', 0};
+        g_counter_font = io.Fonts->AddFontFromFileTTF(path, 96, nullptr, kLetters);
+    }
 #else
     io.FontGlobalScale = 13 / cfg.SizePixels;
 #endif
@@ -1231,19 +1245,16 @@ void draw_overlay(const std::string& data_dir, float dt) {
 
 #ifdef __ANDROID__
     if (g_set.top_bar == 1) {  // large, clear of the rounded corner and the camera hole
-        const float unit = ImGui::GetMainViewport()->Size.y / 100.f;
-        ImGui::SetNextWindowPos(ImVec2(unit * 9, unit * 2.5f), ImGuiCond_Always);
-        ImGui::SetNextWindowBgAlpha(0.78f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(unit * 1.6f, unit * 0.8f));
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, unit * 1.2f);
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0);
-        ImGui::Begin("##fpsphone", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoInputs |
-                                            ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::SetWindowFontScale(unit * 5.f / ImGui::GetFontSize());
-        const ImVec4 tint = fps >= 50 ? ImVec4(0.55f, 1, 0.45f, 1) : fps >= 35 ? ImVec4(1, 0.85f, 0.25f, 1) : ImVec4(1, 0.45f, 0.35f, 1);
-        ImGui::TextColored(tint, "%.0f FPS", fps);
-        ImGui::End();
-        ImGui::PopStyleVar(3);
+        const float unit = ImGui::GetMainViewport()->Size.y / 100.f, size = unit * 7;
+        ImFont* font = g_counter_font ? g_counter_font : ImGui::GetFont();
+        char text[32];
+        snprintf(text, sizeof(text), "%.0f FPS", fps);
+        const ImVec2 box = font->CalcTextSizeA(size, FLT_MAX, 0, "888 FPS"), now = font->CalcTextSizeA(size, FLT_MAX, 0, text);
+        const ImVec2 a(unit * 9, unit * 2.5f), b(a.x + box.x + unit * 2, a.y + box.y + unit);
+        ImDrawList* list = ImGui::GetForegroundDrawList();
+        list->AddRectFilled(a, b, IM_COL32(0, 0, 0, 205), unit * 1.5f);
+        const ImVec2 at((a.x + b.x - now.x) / 2, a.y + unit * 0.5f);
+        list->AddText(font, size, at, fps >= 50 ? IM_COL32(130, 255, 110, 255) : fps >= 35 ? IM_COL32(255, 215, 60, 255) : IM_COL32(255, 105, 85, 255), text);
     } else
 #endif
     if (g_set.top_bar == 1) {  // frame rate only
@@ -1577,9 +1588,13 @@ int main(int argc, char** argv) {
             g_auto.cur = start_scale;
             ssne::gx_use_gpu(true);
             if (g_set.scale < 0) ssne::gpu_renderer_set_native(native_height(win));
+#ifdef __ANDROID__
+            if (g_set.scale == 0) ssne::gpu_renderer_set_native(phone_lines(win));
+#endif
             log_line("[gpu] " + ssne::gpu_renderer_info() + ", internal resolution " +
                      (g_set.scale < 0 ? "native (" + std::to_string(native_height(win)) + " lines)"
-                                      : std::to_string(start_scale) + "x" + (g_set.scale ? "" : " (automatic)")));
+                                      : std::to_string(start_scale) + "x" + (g_set.scale ? "" : " (automatic)")) +
+                     (ssne::gpu_renderer_native() ? ", " + std::to_string(ssne::gpu_renderer_native()) + " lines" : ""));
         } else {
             log_line("[gpu] GPU renderer unavailable (" + err + "); using the software renderer");
         }

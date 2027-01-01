@@ -522,7 +522,13 @@ struct PooledTex {
 // the format they are normally read as; the raw texels are kept too only after a game was seen to need them.
 uint64_t g_raw_until = 0;  // frame
 bool raw_copies() { return !kES || g_frame_no < g_raw_until; }
-void need_raw_copies() { g_raw_until = g_frame_no + 300; }
+void need_raw_copies(const char* why = "a partial copy", int from = -1, int to = -1) {
+    static uint32_t told = 0;
+    const uint32_t bit = 1u << ((from * 5 + to + 6) & 31);
+    if (!(told & bit)) log_message(std::string("[gpu] raw copies needed: ") + why + " " + std::to_string(from) + " -> " + std::to_string(to));
+    told |= bit;
+    g_raw_until = g_frame_no + 300;
+}
 // Copies no draw of their own frame reads, by kind: after many of those, with none read by a later frame, they are skipped.
 struct CopyUse { int unused = 0; bool late = false; };
 std::unordered_map<uint64_t, CopyUse> g_copy_use;
@@ -639,8 +645,8 @@ GLuint texture_for(const Texture* t) {
         if (ct->second.conv.tex && ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.conv.tex; }
         if (ct->second.converted) {
             if (ct->second.conv_fmt == int(t->tex_fmt)) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
-            need_raw_copies();
-        } else if (ct->second.conv.tex) need_raw_copies();
+            need_raw_copies("read as another format", t->copy_fmt, int(t->tex_fmt));
+        } else if (ct->second.conv.tex) need_raw_copies("read as another format", t->copy_fmt, int(t->tex_fmt));
         if (t->copy_fmt == 6 && t->tex_fmt == 6) { ct->second.last_used = g_frame_no; return ct->second.rt.tex; }
         // Reinterpret: encode each texel as the copy format, decode it as the texture format.
         g_phase = "reinterpret";
