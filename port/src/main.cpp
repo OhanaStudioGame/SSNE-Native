@@ -201,6 +201,86 @@ int native_height(SDL_Window* win) {
     return std::min(nh, 448 * 8);
 }
 
+#ifdef __ANDROID__
+// One game frame per screen refresh. Executing two and showing the last costs twice the work, which makes the next
+// refresh late too: the picture then stays at half rate although each single frame would be in time. A second frame is
+// only executed to pay back time really lost, and being on time again cancels what is owed. Where single frames are late
+// all the same (a scene too heavy for the phone), pairs keep the game at its speed; singles are tried again later.
+struct Pacing {
+    double owed = 0;
+    int since_double = 0;
+    double usual = 16.7;  // smoothed time between passes
+    std::chrono::steady_clock::time_point pairs_until{};
+    std::chrono::steady_clock::time_point last{};
+    uint32_t passes = 0, doubles = 0, fallbacks = 0;
+    double execute_ms = 0, swap_ms = 0, worst_ms = 0;
+
+    int frames() {
+        auto now = std::chrono::steady_clock::now();
+        double period = last.time_since_epoch().count() ? std::chrono::duration<double, std::milli>(now - last).count() : 16.7;
+        last = now;
+        passes++;
+        since_double++;
+        worst_ms = std::max(worst_ms, period);
+        if (period > 200) owed = 0;  // a pause or loading
+        else if (period > 18.5) owed = std::min(owed + (period - 16.7) / 16.7, 1.5);
+        else owed = std::max(0.0, owed - 0.5);
+        if (period < 200) usual += (period - usual) * 0.02;
+        if (now < pairs_until) { usual = 16.7; owed = 0; return 2; }
+        if (usual > 21) {
+            pairs_until = now + std::chrono::seconds(8);
+            fallbacks++;
+        }
+        if (owed < 1 || since_double < 3 || ssne::gpu_renderer_queued() < 2) return 1;
+        owed -= 1;
+        since_double = 0;
+        doubles++;
+        return 2;
+    }
+} g_pacing;
+
+// Automatic resolution from the images really shown. The GPU's own time says little on a phone: its clock follows the
+// load, so an easy scene can take as long per frame as a heavy one.
+struct PhoneScale {
+    uint32_t window_start = 0, raise_at = 0, raise_wait = 20000;
+    uint64_t shown = 0;
+    int bad = 0;
+} g_phone_scale;
+uint64_t shown_frames();
+int fit_scale(SDL_Window* win);
+void update_phone_scale(SDL_Window* win, double gpu_ms) {
+    PhoneScale& p = g_phone_scale;
+    const uint32_t now = SDL_GetTicks();
+    const int fit = std::max(2, fit_scale(win));
+    if (g_auto.cur == 0 || g_auto.cur > fit) g_auto.cur = fit;
+    if (!ssne::player_control_active() || ssne::paused()) {  // menus, loading and videos don't count
+        p.window_start = now; p.shown = shown_frames(); p.bad = 0;
+        return;
+    }
+    if (now - p.window_start < 1000) return;
+    const double rate = double(shown_frames() - p.shown) * 1000.0 / double(now - p.window_start);
+    p.window_start = now;
+    p.shown = shown_frames();
+    p.bad = rate < 52 && gpu_ms > 11 ? p.bad + 1 : 0;
+    if (p.raise_at == 0) p.raise_at = now + p.raise_wait;
+    char line[128];
+    if (p.bad >= 5 && g_auto.cur > 2) {
+        g_auto.cur--;
+        p.bad = 0;
+        p.raise_wait = std::min(p.raise_wait * 2, 240000u);
+        p.raise_at = now + p.raise_wait;
+        snprintf(line, sizeof(line), "[gpu] automatic resolution: %dx (%.0f images per second, %.1f ms per frame)", g_auto.cur, rate, gpu_ms);
+        log_line(line);
+    } else if (rate < 57) {
+        p.raise_at = std::max(p.raise_at, now + 5000);
+    } else if (g_auto.cur < fit && now >= p.raise_at) {
+        g_auto.cur++;
+        p.raise_at = now + p.raise_wait;
+        log_line("[gpu] automatic resolution: " + std::to_string(g_auto.cur) + "x");
+    }
+}
+#endif
+
 int fit_scale(SDL_Window* win) {
     // Height of the game image in GameCube lines (~448).
     double shown_h = shown_height(win);
@@ -230,6 +310,9 @@ void update_auto_scale(SDL_Window* win) {
         g_auto.acc_ms = 0;
         g_auto.acc_frames = 0;
         g_auto.window_start = now;
+#ifdef __ANDROID__
+        judge = false;
+#endif
         if (g_set.scale == 0 && judge && g_auto.measurable) {
             int target_fps = ssne::frame_limit() == 0 ? 60 : std::max(60, ssne::frame_limit());
             double budget = 1000.0 / target_fps;
@@ -248,6 +331,9 @@ void update_auto_scale(SDL_Window* win) {
             }
         }
     }
+#ifdef __ANDROID__
+    if (g_set.scale == 0) update_phone_scale(win, g_auto.gpu_ms);
+#endif
     if (g_set.scale < 0) {  // native: follows the window (and the image's width: 4:3 front end, widescreen gameplay)
         int nh = native_height(win);
         if (ssne::gpu_renderer_native() != nh) ssne::gpu_renderer_set_native(nh);
@@ -898,7 +984,11 @@ void open_audio() {
     want.freq = 32000;  // AX mixes at 32 kHz
     want.format = AUDIO_S16SYS;
     want.channels = 2;
+#ifdef __ANDROID__
+    want.samples = 1024;  // the system's queue ran empty with 512
+#else
     want.samples = 512;
+#endif
     want.callback = audio_callback;
     g_audio_dev = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);  // SDL converts to the device's format
     if (!g_audio_dev) { log_line(std::string("[audio] no audio device: ") + SDL_GetError()); return; }
@@ -1105,6 +1195,9 @@ void fill_state_slots(port::MenuInfo& mi) {
 // slowest frame is the longest time between two new images in the last second.
 uint64_t g_shown_frames = 0;
 uint32_t g_last_shown_ms = 0, g_slowest_ms = 0;
+#ifdef __ANDROID__
+uint64_t shown_frames() { return g_shown_frames; }
+#endif
 void note_shown_frame() {
     uint32_t now = SDL_GetTicks();
     if (g_last_shown_ms) g_slowest_ms = std::max(g_slowest_ms, now - g_last_shown_ms);
@@ -1307,6 +1400,11 @@ int main(int argc, char** argv) {
         else if (a == "--headless") headless = true;
 #ifdef __ANDROID__
         else if (a == "--base" && i + 1 < argc) ++i;
+        else if (a == "--smooth" && i + 1 < argc) {
+            static const char* const kModes[] = {"off", "fxaa", "msaa2", "msaa4"};
+            g_set.antialiasing = kModes[std::clamp(atoi(argv[++i]), 0, 3)];
+            g_set.anisotropy = 8;
+        }
         else if (a == "--game" && i + 1 < argc) {
             std::string why;
             if (!android_port::load_game_library(argv[++i], why)) log_line("[app] " + why);
@@ -1363,7 +1461,11 @@ int main(int argc, char** argv) {
 #ifndef __ANDROID__
     g_log_file = fopen("ssne.log", "w");
 #endif
+#ifdef __ANDROID__
+    ssne::set_log_sink([](const char*) {});  // the engine prints these lines itself
+#else
     ssne::set_log_sink([](const char* line) { log_line(line); });
+#endif
     log_line(have_file ? "[port] settings: " + g_settings_path : "[port] settings: defaults (" + g_settings_path + " will be created)");
     if (!have_file) save_now();
 
@@ -1636,7 +1738,18 @@ int main(int argc, char** argv) {
         bool new_frame = false;
         if (g_gpu) {
             g_loop_phase = "running GPU frames";
+#ifdef __ANDROID__
+            {
+                // The swap just returned at a refresh: a frame that is almost there is worth a short wait.
+                const int count = g_pacing.frames();
+                if (!ssne::paused() && ssne::gpu_renderer_queued() == 0) ssne::gpu_renderer_wait(6);
+                auto t0 = std::chrono::steady_clock::now();
+                new_frame = ssne::gpu_renderer_run(count);
+                g_pacing.execute_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            }
+#else
             new_frame = ssne::gpu_renderer_run(2);
+#endif
             if (!new_frame && swap_ms < 2.0) {
                 // Vsync off (or not honored by the driver): instead of spinning a CPU core on UI redraws the game
                 // thread could use, sleep until the game queues its next frame (the UI still redraws >= 200 Hz).
@@ -1662,6 +1775,12 @@ int main(int argc, char** argv) {
                 snprintf(buf, sizeof(buf), "[app] %.1f new images per second on screen, display sync %s, player control %s",
                          (g_shown_frames - shown_before) * 1000.0 / std::max(1u, SDL_GetTicks() - shown_at),
                          ssne::vi_host_sync() ? "on" : "off", ssne::player_control_active() ? "yes" : "no");
+                log_line(buf);
+                const double passes = std::max(1u, g_pacing.passes);
+                snprintf(buf, sizeof(buf), "[app] pacing: %u passes, %u double, %u times too slow, execute %.1f ms, swap %.1f ms, longest %.0f ms",
+                         g_pacing.passes, g_pacing.doubles, g_pacing.fallbacks, g_pacing.execute_ms / passes, g_pacing.swap_ms / passes, g_pacing.worst_ms);
+                g_pacing.passes = g_pacing.doubles = g_pacing.fallbacks = 0;
+                g_pacing.execute_ms = g_pacing.swap_ms = g_pacing.worst_ms = 0;
                 shown_before = g_shown_frames;
                 shown_at = SDL_GetTicks();
                 log_line(buf);
@@ -1747,6 +1866,9 @@ int main(int argc, char** argv) {
         SDL_GL_SwapWindow(win);
         auto swap_t1 = std::chrono::steady_clock::now();
         swap_ms = std::chrono::duration<double, std::milli>(swap_t1 - swap_t0).count();
+#ifdef __ANDROID__
+        g_pacing.swap_ms += swap_ms;
+#endif
         {   // Display sync: the swap returned at a vertical blank; tick the game's VI with it when the display runs at
             // ~60 Hz and every swap waits for vsync (checked continuously; any irregularity falls back to the timer).
             static auto last_swap = swap_t1;

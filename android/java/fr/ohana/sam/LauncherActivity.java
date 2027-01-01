@@ -8,7 +8,10 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -24,6 +27,7 @@ import android.widget.Space;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -32,17 +36,21 @@ import java.nio.charset.StandardCharsets;
 public final class LauncherActivity extends Activity {
     static { System.loadLibrary("main"); }
 
-    private static final int PICK_DISC = 1, PICK_CODE = 2;
+    private static final int PICK_DISC = 1, PICK_CODE = 2, PICK_PICTURE = 3;
     private static final String[] SCALES = {"Automatique", "Économe (x1)", "Nette (x2)", "Très nette (x3)", "Maximum (x4)"};
+    private static final String[] EDGES = {"Non", "Légers", "Nets (x2)", "Très nets (x4)"};
     private static String busy = "", problem = "";
     private static LauncherActivity current;
 
     private Look look;
+    private ImageView scene;
+    private Bitmap wallpaper;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         look = new Look(this);
         look.edges();
+        loadWallpaper();
     }
     @Override protected void onResume() {
         super.onResume();
@@ -67,9 +75,9 @@ public final class LauncherActivity extends Activity {
         boolean wide = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
         FrameLayout root = new FrameLayout(this);
         root.setBackgroundColor(Look.DEEP);
-        ImageView scene = new ImageView(this);
+        scene = new ImageView(this);
         scene.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        scene.setImageResource(look.drawable("launcher_scene"));
+        showWallpaper();
         scene.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         root.addView(scene, new FrameLayout.LayoutParams(-1, -1));
 
@@ -135,6 +143,8 @@ public final class LauncherActivity extends Activity {
         panel.addView(line(option("Image", "scale", 0, SCALES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
         panel.addView(line(option("Vibrations", "vibration", 2, Vibration.LEVELS),
             look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
+        panel.addView(line(option("Bords lisses", "smooth", 1, EDGES),
+            look.button("Fond d'écran", 15, Color.WHITE, Look.CARD, view -> chooseWallpaper())), look.row(8));
         panel.addView(look.button("Journal (si ça plante)", 14, Look.PALE, Look.CARD, view -> showJournal()), look.row(8));
     }
 
@@ -171,13 +181,64 @@ public final class LauncherActivity extends Activity {
 
     private void pick(int request) {
         problem = "";
-        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"), request);
+        startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(request == PICK_PICTURE ? "image/*" : "*/*"), request);
+    }
+
+    private File wallpaperFile() { return new File(getFilesDir(), "wallpaper.jpg"); }
+
+    private void chooseWallpaper() {
+        if (!wallpaperFile().isFile()) { pick(PICK_PICTURE); return; }
+        new AlertDialog.Builder(this).setTitle("Fond d'écran")
+            .setItems(new String[] {"Choisir une autre image", "Remettre le désert"}, (dialog, choice) -> {
+                if (choice == 0) { pick(PICK_PICTURE); return; }
+                wallpaperFile().delete();
+                wallpaper = null;
+                showWallpaper();
+            }).setNegativeButton("Annuler", null).show();
+    }
+
+    private void importWallpaper(Uri uri) {
+        new Thread(() -> {
+            File part = new File(getFilesDir(), "wallpaper.part");
+            try {
+                Bitmap picture = ImageDecoder.decodeBitmap(ImageDecoder.createSource(getContentResolver(), uri), (decoder, info, source) -> {
+                    decoder.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                    int width = info.getSize().getWidth(), height = info.getSize().getHeight(), side = Math.max(width, height);
+                    if (side > 3200) decoder.setTargetSize(Math.max(1, (int) (width * 3200L / side)), Math.max(1, (int) (height * 3200L / side)));
+                });
+                try (FileOutputStream output = new FileOutputStream(part)) {
+                    if (!picture.compress(Bitmap.CompressFormat.JPEG, 92, output)) throw new IOException("compress");
+                }
+                if (!part.renameTo(wallpaperFile())) throw new IOException("rename");
+                runOnUiThread(() -> { wallpaper = picture; showWallpaper(); });
+            } catch (IOException | RuntimeException error) {
+                part.delete();
+                android.util.Log.e("OhanaSam", "Wallpaper not imported", error);
+                runOnUiThread(() -> Toast.makeText(this, "Je n'arrive pas à ouvrir cette image", Toast.LENGTH_LONG).show());
+            }
+        }).start();
+    }
+
+    private void loadWallpaper() {
+        if (!wallpaperFile().isFile()) return;
+        new Thread(() -> {
+            Bitmap picture = BitmapFactory.decodeFile(wallpaperFile().getPath());
+            runOnUiThread(() -> { wallpaper = picture; showWallpaper(); });
+        }).start();
+    }
+
+    private void showWallpaper() {
+        if (scene == null) return;
+        if (wallpaper != null) scene.setImageBitmap(wallpaper);
+        else scene.setImageResource(look.drawable("launcher_scene"));
     }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (result != RESULT_OK || data == null || data.getData() == null || !busy.isEmpty()) return;
         Uri uri = data.getData();
+        if (request == PICK_PICTURE) { importWallpaper(uri); return; }
         Context context = getApplicationContext();
         busy = "Copie en cours\u2026";
         new Thread(() -> {
@@ -206,7 +267,7 @@ public final class LauncherActivity extends Activity {
         text.append("\n=== LANCEMENT D'AVANT ===\n").append(Disc.tail(new File(folder, "journal.txt.old"), 100000));
         text.append("\n=== ANDROID ===\n");
         try {
-            Process process = new ProcessBuilder("logcat", "-d", "-t", "400").redirectErrorStream(true).start();
+            Process process = new ProcessBuilder("logcat", "-d", "-t", "400", "AudioTrack:S", ".ohana.sam:game:S", "*:V").redirectErrorStream(true).start();
             try (InputStream input = process.getInputStream()) {
                 byte[] buffer = new byte[16384];
                 for (int got; (got = input.read(buffer)) > 0; ) text.append(new String(buffer, 0, got, StandardCharsets.UTF_8));

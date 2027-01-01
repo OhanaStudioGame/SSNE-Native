@@ -2305,6 +2305,7 @@ bool gpu_renderer_run(int max_frames) {
     return g_out_seq != before;
 }
 
+int gpu_renderer_queued() { return int(gx::gpu_frames_queued()); }
 bool gpu_renderer_wait(int timeout_ms) { return gx::gpu_wait_frame(timeout_ms); }
 
 void gpu_renderer_set_scale(int scale) {

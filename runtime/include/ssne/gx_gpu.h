@@ -15,6 +15,7 @@ bool gx_gpu_active();
 void gpu_renderer_set_shader_cache(const std::string& dir);  // before init: where compiled shaders are kept (empty: off)
 bool gpu_renderer_init(void* (*getproc)(const char*), int scale, std::string& err);
 bool gpu_renderer_run(int max_frames = 2);   // executes recorded frames; true if a new display frame is ready
+int gpu_renderer_queued();                   // recorded frames waiting to be executed
 bool gpu_renderer_wait(int timeout_ms);      // sleeps until the game has queued a frame (or the timeout)
 void gpu_renderer_set_scale(int scale);      // internal resolution: 1 = 640x528 ... 8
 // Native resolution: the 448-line game image rendered at display_h lines (and the matching width: h / 480 internal

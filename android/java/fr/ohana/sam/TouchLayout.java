@@ -48,15 +48,15 @@ final class TouchLayout {
     final Item[] items = {
         new Item("stick", "Joystick", "", "", STICK, .125f, .73f, 2.27f, 0, 0, WHITE, true),
         new Item("camera", "Vue", "", "", CAMERA, .605f, .79f, 1.5f, 0, 0, WHITE, false),
-        new Item("r", "R (tirer)", "R", "TIR", BUTTON, .905f, .655f, 1.5f, R, 1, Color.rgb(222, 62, 40), true),
-        new Item("l", "L (sauter)", "L", "SAUT", BUTTON, .925f, .885f, 1.15f, L, 1, Color.rgb(46, 150, 214), true),
-        new Item("a", "A (utiliser)", "A", "OK", BUTTON, .820f, .855f, 1f, A, 0, Color.rgb(46, 176, 110), true),
-        new Item("b", "B (retour)", "B", "", BUTTON, .735f, .905f, .85f, B, 0, Color.rgb(196, 60, 60), true),
+        new Item("r", "R (tirer)", "R", "TIR", BUTTON, .885f, .625f, 1.5f, R, 1, Color.rgb(222, 62, 40), true),
+        new Item("l", "L (sauter)", "L", "SAUT", BUTTON, .785f, .725f, 1.15f, L, 1, Color.rgb(46, 150, 214), true),
+        new Item("a", "A (utiliser)", "A", "OK", BUTTON, .868f, .835f, 1f, A, 0, Color.rgb(46, 176, 110), true),
+        new Item("b", "B (retour)", "B", "", BUTTON, .775f, .910f, .85f, B, 0, Color.rgb(196, 60, 60), true),
         new Item("x", "X (arme)", "X", "ARME", BUTTON, .950f, .420f, .95f, X, 0, Color.rgb(236, 158, 50), true),
         new Item("y", "Y (arme)", "Y", "ARME", BUTTON, .865f, .385f, .95f, Y, 0, Color.rgb(236, 158, 50), true),
-        new Item("z", "Z", "Z", "", BUTTON, .055f, .33f, .85f, Z, 0, Color.rgb(134, 104, 214), true),
-        new Item("start", "Start", "START", "", BUTTON, .530f, .09f, .8f, START, 0, WHITE, true),
-        new Item("menu", "Menu", "\u2261", "", MENU, .465f, .09f, .7f, 0, 0, Color.rgb(255, 200, 60), true),
+        new Item("z", "Z", "Z", "", BUTTON, .055f, .235f, .85f, Z, 0, Color.rgb(134, 104, 214), true),
+        new Item("start", "Start", "START", "", BUTTON, .400f, .075f, .8f, START, 0, WHITE, true),
+        new Item("menu", "Menu", "\u2261", "", MENU, .335f, .075f, .7f, 0, 0, Color.rgb(255, 200, 60), true),
         new Item("cross", "Croix", "", "", CROSS, .225f, .36f, 1.35f, 0, 0, WHITE, false)
     };
     int style;

@@ -20,6 +20,8 @@ import java.io.IOException;
 import java.util.function.IntConsumer;
 
 public final class ControlsActivity extends Activity {
+    static final String OVER_GAME = "over_game";
+
     private Look look;
     private TouchLayout layout;
     private TouchLayout.Item selected;
@@ -100,7 +102,7 @@ public final class ControlsActivity extends Activity {
         ImageView scene = new ImageView(this);
         scene.setScaleType(ImageView.ScaleType.CENTER_CROP);
         scene.setImageResource(look.drawable("launcher_scene"));
-        root.addView(scene, new FrameLayout.LayoutParams(-1, -1));
+        if (!getIntent().getBooleanExtra(OVER_GAME, false)) root.addView(scene, new FrameLayout.LayoutParams(-1, -1));
         pad = new Pad(this);
         pad.setContentDescription("Aperçu des boutons tactiles : fais glisser un bouton pour le déplacer");
         root.addView(pad, new FrameLayout.LayoutParams(-1, -1));

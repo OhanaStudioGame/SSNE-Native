@@ -17,7 +17,7 @@ public final class GameActivity extends SDLActivity {
     private Vibration vibration;
     private Look look;
     private AlertDialog menu;
-    private boolean ready;
+    private boolean ready, away;
 
     static native void nativeTouch(boolean present, int buttons, float x, float y);
     static native void nativeLook(float dx, float dy);
@@ -29,6 +29,7 @@ public final class GameActivity extends SDLActivity {
     @Override protected String[] getLibraries() { return new String[] {"main"}; }
     @Override protected String[] getArguments() {
         return new String[] {"--base", getFilesDir().getPath(), "--data", Disc.data(this).getPath(), "--game", Disc.code(this).getPath(),
+            "--smooth", String.valueOf(TouchLayout.number(this, "smooth", 1, 0, 3)),
             "--scale", String.valueOf(TouchLayout.number(this, "scale", 0, 0, 4))};
     }
 
@@ -67,14 +68,16 @@ public final class GameActivity extends SDLActivity {
         touch.release();
         nativePaused(true);
         menu = new AlertDialog.Builder(this).setTitle("Pause")
-            .setItems(new String[] {"Reprendre", "Sauvegarde rapide", "Charger la sauvegarde rapide", "Quitter le jeu"}, (dialog, choice) -> {
+            .setItems(new String[] {"Reprendre", "Sauvegarde rapide", "Charger la sauvegarde rapide",
+                "Placer les boutons", "Quitter le jeu"}, (dialog, choice) -> {
                 if (choice == 1) nativeCommand(SAVE);
                 else if (choice == 2) nativeCommand(LOAD);
-                else if (choice == 3) nativeCommand(QUIT);
+                else if (choice == 3) startActivity(new android.content.Intent(this, ControlsActivity.class).putExtra(ControlsActivity.OVER_GAME, true));
+                else if (choice == 4) nativeCommand(QUIT);
             }).create();
         menu.setOnDismissListener(dialog -> {
             menu = null;
-            nativePaused(false);
+            if (!away) nativePaused(false);
             look.immersive();
         });
         menu.show();
@@ -91,13 +94,16 @@ public final class GameActivity extends SDLActivity {
 
     @Override protected void onResume() {
         super.onResume();
+        away = false;
         if (!ready) return;
         if (menu == null) nativePaused(false);
+        touch.reload();
         gyro.start();
         vibration.start(this);
     }
 
     @Override protected void onPause() {
+        away = true;
         if (ready) {
             nativePaused(true);
             touch.release();
