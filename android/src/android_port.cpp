@@ -197,17 +197,19 @@ JNIEXPORT void JNICALL Java_fr_ohana_sam_PhotoMode_nativeHold(JNIEnv*, jclass, j
     g_zoom = zoom;
 }
 
-JNIEXPORT void JNICALL Java_fr_ohana_sam_Cheats_nativeSet(JNIEnv*, jclass, jint flags, jfloat jump, jfloat damage) {
+JNIEXPORT void JNICALL Java_fr_ohana_sam_Cheats_nativeSet(JNIEnv*, jclass, jint flags, jfloat jump, jfloat damage, jfloat speed) {
     ssne::Cheats cheats;
     cheats.invulnerable = flags & 1;
     cheats.infinite_ammo = flags & 2;
     cheats.all_weapons = flags & 4;
     cheats.unlock_all = flags & 8;
     cheats.any_level = flags & 16;
+    cheats.fly = flags & 32;
+    cheats.speed = speed;
     cheats.jump = jump;
     cheats.damage = damage;
     ssne::set_cheats(cheats);
-    printf("[app] cheats %d, jump %.1f, damage %.1f\n", flags, jump, damage);
+    printf("[app] cheats %d, jump %.1f, damage %.1f, speed %.2f\n", flags, jump, damage, speed);
 }
 
 JNIEXPORT void JNICALL Java_fr_ohana_sam_GameActivity_nativePaused(JNIEnv*, jclass, jboolean paused) {

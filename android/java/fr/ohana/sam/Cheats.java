@@ -18,15 +18,15 @@ import java.nio.charset.StandardCharsets;
 
 final class Cheats {
     private static final String[] NAMES = {"Vie infinie", "Munitions infinies", "Toutes les armes", "Tout débloquer",
-        "Choisir n'importe quel niveau", "Hauteur de saut", "Dégâts des armes"};
-    private static final String[] NOTES = {null, null, null, "Niveaux cachés et galerie", "Dans le menu Solo du jeu", null, null};
-    private static final String[] SWITCH = {"Non", "Oui"}, JUMPS = {"Normale", "x1,5", "x2", "x3"}, FORCES = {"Normaux", "x2", "x5", "x10"};
-    private static final int JUMP = 5, FORCE = 6;
-    private static final float[] BOOSTS = {1, 1.5f, 2, 3}, BLOWS = {1, 2, 5, 10};
+        "Choisir n'importe quel niveau", "Hauteur de saut", "Dégâts des armes", "Vitesse de Sam", "Vol libre"};
+    private static final String[] NOTES = {null, null, null, "Niveaux cachés et galerie", "Dans le menu Solo du jeu", null, null, null, "SAUT pour monter, TIR pour descendre"};
+    private static final String[] SWITCH = {"Non", "Oui"}, JUMPS = {"Normale", "x1,5", "x2", "x3"}, FORCES = {"Normaux", "x2", "x5", "x10"}, SPEEDS = {"Normale", "x1,25", "x1,5", "x2"};
+    private static final int JUMP = 5, FORCE = 6, SPEED = 7, FLY = 8;
+    private static final float[] BOOSTS = {1, 1.5f, 2, 3}, BLOWS = {1, 2, 5, 10}, RUNS = {1, 1.25f, 1.5f, 2};
 
-    private static native void nativeSet(int cheats, float jump, float damage);
+    private static native void nativeSet(int cheats, float jump, float damage, float speed);
 
-    private static String[] choices(int cheat) { return cheat == JUMP ? JUMPS : cheat == FORCE ? FORCES : SWITCH; }
+    private static String[] choices(int cheat) { return cheat == JUMP ? JUMPS : cheat == FORCE ? FORCES : cheat == SPEED ? SPEEDS : SWITCH; }
     private static AtomicFile file(Context context) { return new AtomicFile(new File(context.getFilesDir(), "cheats.txt")); }
 
     private static int[] read(Context context) {
@@ -68,7 +68,8 @@ final class Cheats {
         int[] values = read(context);
         int flags = 0;
         for (int i = 0; i < JUMP; ++i) flags |= values[i] << i;
-        nativeSet(flags, BOOSTS[values[JUMP]], BLOWS[values[FORCE]]);
+        if (values[FLY] != 0) flags |= 32;
+        nativeSet(flags, BOOSTS[values[JUMP]], BLOWS[values[FORCE]], RUNS[values[SPEED]]);
     }
 
     static AlertDialog show(Activity activity, Runnable changed) {
