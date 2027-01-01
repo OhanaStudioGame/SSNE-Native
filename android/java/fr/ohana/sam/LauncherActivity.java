@@ -52,9 +52,12 @@ public final class LauncherActivity extends Activity {
     private Look look;
     private ImageView scene;
     private Bitmap wallpaper;
+    private ScrollView scroll;
+    private boolean settings;
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
+        settings = state != null && state.getBoolean("settings");
         look = new Look(this);
         look.edges();
         loadWallpaper();
@@ -62,6 +65,19 @@ public final class LauncherActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         current = this;
+        build();
+    }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        state.putBoolean("settings", settings);
+    }
+    @Override public void onBackPressed() {
+        if (settings) open(false);
+        else super.onBackPressed();
+    }
+    private void open(boolean page) {
+        settings = page;
+        scroll = null;
         build();
     }
     @Override protected void onDestroy() {
@@ -99,7 +115,8 @@ public final class LauncherActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        fill(panel);
+        if (settings) fillSettings(panel);
+        else fillHome(panel);
 
         LinearLayout page = new LinearLayout(this);
         page.setPadding(look.dp(20), look.dp(16), look.dp(20), look.dp(16));
@@ -116,7 +133,8 @@ public final class LauncherActivity extends Activity {
             page.addView(new Space(this), new LinearLayout.LayoutParams(1, 0, 1));
             page.addView(panel, look.row(16));
         }
-        ScrollView scroll = new ScrollView(this);
+        int place = scroll == null ? 0 : scroll.getScrollY();
+        scroll = new ScrollView(this);
         scroll.setFillViewport(true);
         scroll.setVerticalScrollBarEnabled(false);
         scroll.addView(page);
@@ -126,39 +144,66 @@ public final class LauncherActivity extends Activity {
             return insets;
         });
         root.addView(scroll, new FrameLayout.LayoutParams(-1, -1));
+        if (place > 0) { ScrollView view = scroll; view.post(() -> view.scrollTo(0, place)); }
         root.setSystemUiVisibility(View.SYSTEM_UI_FLAG_LAYOUT_STABLE | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
             | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
         root.setKeepScreenOn(!busy.isEmpty());
         setContentView(root);
     }
 
-    private void fill(LinearLayout panel) {
+    private void fillSteps(LinearLayout panel, boolean all) {
         boolean disc = Disc.installed(this), code = Disc.codeReady(this), free = busy.isEmpty();
-        panel.addView(step("1. Le fichier du jeu", code ? "Prêt" : "Choisis serious.jeu", code, view -> { if (free) pick(PICK_CODE); }), look.row(0));
-        panel.addView(step("2. Ton disque (ISO)", disc ? "Prêt" : "Choisis ton fichier .iso européen", disc, view -> { if (free) pick(PICK_DISC); }), look.row(8));
-        if (!busy.isEmpty() || !problem.isEmpty()) {
-            TextView message = look.label(busy.isEmpty() ? problem : busy, 15, Color.WHITE, true);
-            message.setPadding(look.dp(14), look.dp(10), look.dp(14), look.dp(10));
-            message.setBackground(look.card(busy.isEmpty() ? Look.CORAL : Look.CARD, 16));
-            panel.addView(message, look.row(8));
-        }
-        TextView play = look.button("JOUER", 24, Look.DEEP, Look.SUN, view -> startActivity(new Intent(this, GameActivity.class)));
-        play.setMinHeight(look.dp(64));
-        play.setEnabled(disc && code && free);
+        if (all || !code)
+            panel.addView(step("1. Le fichier du jeu", code ? "Prêt" : "Choisis serious.jeu", code, view -> { if (free) pick(PICK_CODE); }), look.row(8));
+        if (all || !disc)
+            panel.addView(step("2. Ton disque (ISO)", disc ? "Prêt" : "Choisis ton fichier .iso européen", disc, view -> { if (free) pick(PICK_DISC); }), look.row(8));
+        if (busy.isEmpty() && problem.isEmpty()) return;
+        TextView message = look.label(busy.isEmpty() ? problem : busy, 15, Color.WHITE, true);
+        message.setPadding(look.dp(14), look.dp(10), look.dp(14), look.dp(10));
+        message.setBackground(look.card(busy.isEmpty() ? Look.CORAL : Look.CARD, 16));
+        panel.addView(message, look.row(8));
+    }
+
+    private View cheatButton() {
+        TextView[] button = new TextView[1];
+        button[0] = look.button("Triches\n" + Cheats.summary(this), 15, Color.WHITE, Look.CARD,
+            view -> Cheats.show(this, () -> button[0].setText("Triches\n" + Cheats.summary(this))));
+        return button[0];
+    }
+
+    private void fillHome(LinearLayout panel) {
+        fillSteps(panel, false);
+        TextView play = look.button("JOUER", 26, Look.DEEP, Look.SUN, view -> startActivity(new Intent(this, GameActivity.class)));
+        play.setMinHeight(look.dp(84));
+        play.setEnabled(Disc.installed(this) && Disc.codeReady(this) && busy.isEmpty());
         play.setAlpha(play.isEnabled() ? 1 : .45f);
         panel.addView(play, look.row(10));
-        panel.addView(line(option("Image", "picture", formerScale(this), PICTURES), option("Gyroscope", "gyro", 2, Gyro.SPEEDS)), look.row(10));
-        panel.addView(line(option("Vibrations", "vibration", 2, Vibration.LEVELS),
-            look.button("Boutons tactiles", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, ControlsActivity.class)))), look.row(8));
-        TextView[] cheats = new TextView[1];
-        cheats[0] = look.button("Triches\n" + Cheats.summary(this), 15, Color.WHITE, Look.CARD,
-            view -> Cheats.show(this, () -> cheats[0].setText("Triches\n" + Cheats.summary(this))));
-        panel.addView(line(option("Bords lisses", "smooth", 1, EDGES), cheats[0]), look.row(8));
-        panel.addView(line(look.button("Manette", 15, Color.WHITE, Look.CARD, view -> startActivity(new Intent(this, PadActivity.class))),
-            look.button("Copie de sauvegarde", 15, Color.WHITE, Look.CARD, view -> showSaves())), look.row(8));
+        TextView more = look.button("Réglages", 15, Color.WHITE, Look.CARD, view -> open(true));
+        more.setMinHeight(look.dp(60));
+        panel.addView(line(cheatButton(), more), look.row(12));
+    }
+
+    private TextView go(String name, View.OnClickListener tap) { return look.button(name, 15, Color.WHITE, Look.CARD, tap); }
+
+    private void section(LinearLayout panel, String name) {
+        TextView title = look.label(name, 15, Look.SUN, true);
+        title.setShadowLayer(look.dp(4), 0, look.dp(1), Color.BLACK);
+        panel.addView(title, look.row(16));
+    }
+
+    private void fillSettings(LinearLayout panel) {
+        panel.addView(look.button("\u2039  Retour", 16, Look.DEEP, Look.SUN, view -> open(false)), look.row(0));
+        section(panel, "Image");
+        panel.addView(line(option("Netteté", "picture", formerScale(this), PICTURES), option("Bords lisses", "smooth", 1, EDGES)), look.row(6));
         panel.addView(line(option("Compteur FPS", "counter", 1, new String[] {"Caché", "Affiché"}),
-            look.button("Fond d'écran", 15, Color.WHITE, Look.CARD, view -> chooseWallpaper())), look.row(8));
-        panel.addView(look.button("Journal", 15, Look.PALE, Look.CARD, view -> showJournal()), look.row(8));
+            go("Fond d'écran", view -> chooseWallpaper())), look.row(8));
+        section(panel, "Commandes");
+        panel.addView(line(go("Boutons tactiles", view -> startActivity(new Intent(this, ControlsActivity.class))),
+            go("Manette", view -> startActivity(new Intent(this, PadActivity.class)))), look.row(6));
+        panel.addView(line(option("Gyroscope", "gyro", 2, Gyro.SPEEDS), option("Vibrations", "vibration", 2, Vibration.LEVELS)), look.row(8));
+        section(panel, "Sauvegarde et fichiers");
+        panel.addView(line(go("Copie de sauvegarde", view -> showSaves()), go("Journal", view -> showJournal())), look.row(6));
+        fillSteps(panel, true);
     }
 
     private void tell(String title, String text) {
