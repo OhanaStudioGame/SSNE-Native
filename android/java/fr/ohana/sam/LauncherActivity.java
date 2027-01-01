@@ -267,7 +267,7 @@ public final class LauncherActivity extends Activity {
         text.append("\n=== LANCEMENT D'AVANT ===\n").append(Disc.tail(new File(folder, "journal.txt.old"), 100000));
         text.append("\n=== ANDROID ===\n");
         try {
-            Process process = new ProcessBuilder("logcat", "-d", "-t", "400", "AudioTrack:S", ".ohana.sam:game:S", "*:V").redirectErrorStream(true).start();
+            Process process = new ProcessBuilder("logcat", "-d", "-t", "400", "AudioTrack:S", "*:I").redirectErrorStream(true).start();
             try (InputStream input = process.getInputStream()) {
                 byte[] buffer = new byte[16384];
                 for (int got; (got = input.read(buffer)) > 0; ) text.append(new String(buffer, 0, got, StandardCharsets.UTF_8));

@@ -273,6 +273,8 @@ void update_phone_scale(SDL_Window* win, double gpu_ms) {
         log_line(line);
     } else if (rate < 57) {
         p.raise_at = std::max(p.raise_at, now + 5000);
+    } else if (gpu_ms * ((g_auto.cur + 1) * (g_auto.cur + 1)) / double(g_auto.cur * g_auto.cur) > 12) {
+        p.raise_at = std::max(p.raise_at, now + 5000);  // the next step would not fit in a refresh
     } else if (g_auto.cur < fit && now >= p.raise_at) {
         g_auto.cur++;
         p.raise_at = now + p.raise_wait;
@@ -1535,6 +1537,9 @@ int main(int argc, char** argv) {
             if (!ec) ssne::gpu_renderer_set_shader_cache(dir);
         }
         int start_scale = g_set.scale > 0 ? g_set.scale : fit_scale(win);
+#ifdef __ANDROID__
+        if (g_set.scale == 0) start_scale = std::min(start_scale, 2);  // raised later if the phone has the room
+#endif
         if (ssne::gpu_renderer_init(SDL_GL_GetProcAddress, start_scale, err)) {
             g_gpu = true;
             g_auto.cur = start_scale;
